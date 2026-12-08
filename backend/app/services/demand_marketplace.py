@@ -14,11 +14,32 @@ from app.models import (
 )
 from app.services.demand_policy import capture_error, public_text
 from app.services.route_distance import route_view
+from app.services.free_connections import settled
 from app.services.driver_eligibility import require_verified_driver_identity
+from app.services import notifications
+from app.services.notifications import EventType
 
 
 def audit(db, actor, action, entity, identity, details=None):
     db.add(AuditLog(actor_id=actor, action=action, entity_type=entity, entity_id=identity, after=details or {}))
+
+
+def notice_context(demand, *, amount=None, reference=None):
+    """Whitelisted, non-personal notification context: city-level route and a public reference only."""
+    context = {'route': f'{demand.pickup_city} → {demand.destination_city}',
+               'reference': reference if reference is not None else demand.public_id}
+    if amount is not None:
+        context['amount'] = amount
+    return context
+
+
+async def bidder_user_ids(db, request_id, statuses, *, exclude_quote=None):
+    """Accounts of truck owners whose bid on this load currently has one of ``statuses`` (derived server-side)."""
+    query = select(ProviderProfile.user_id).join(Quote, Quote.provider_id == ProviderProfile.id).where(
+        Quote.request_id == request_id, Quote.status.in_(list(statuses)))
+    if exclude_quote is not None:
+        query = query.where(Quote.id != exclude_quote)
+    return list(await db.scalars(query))
 
 
 async def provider_for(db, user):
@@ -56,6 +77,13 @@ async def expire_pending(db, demand):
             if demand.status == 'selection_pending':
                 demand.status = 'published'
             audit(db, None, 'connection.selection_expired', 'demand_selection', item.id)
+            # Same transaction as the expired state: the chosen truck owner and the customer each get their own wording.
+            provider = await db.get(ProviderProfile, quote.provider_id)
+            if provider is not None:
+                await notifications.notify(db, user_id=provider.user_id, event=EventType.SELECTION_EXPIRED, entity_type='demand_selection',
+                                           entity_id=item.id, context=notice_context(demand), dedupe_key=f'selection.expired:{item.id}')
+            await notifications.notify(db, user_id=demand.customer_id, event=EventType.SELECTION_LAPSED, entity_type='transport_request',
+                                       entity_id=demand.id, context=notice_context(demand), dedupe_key=f'selection.lapsed:{item.id}')
     await db.flush()
 
 
@@ -160,7 +188,7 @@ def selection_view(item):
     return {'id':str(item.id), 'vehicle_id':str(item.vehicle_id), 'request_id':str(item.request_id), 'quote_id':str(item.quote_id), 'booking_id':str(item.booking_id),
             'status':item.status, 'payment_status':item.payment_status, 'order_state':item.order_state, 'expires_at':item.expires_at,
             'quote':item.quote_snapshot, 'fee':item.fee_snapshot,
-            'contact_state':'eligible' if item.status == 'paid' and item.payment_status == 'captured' else 'locked',
+            'contact_state':'eligible' if settled(item) else 'locked',
             'contact_revealed_at':item.contact_revealed_at,'credit_id':str(item.credit_id) if item.credit_id else None,
             'contact_kind':item.contact_kind, 'contact_label':'Unlock '+item.contact_kind+' contact',
             'assignment_state':'assigned' if item.driver_id else 'pending', 'freight_payment_separate':True}
@@ -219,24 +247,8 @@ async def reconcile_event(db, event_id, event_type, entity):
             prior_adverse = list(await db.scalars(select(ConnectionFeeEvent).where(
                 ConnectionFeeEvent.event_type.in_(['refund.created','refund.processed','refund.failed','payment.dispute.created']),
                 ConnectionFeeEvent.details['payment_id'].as_string() == payment_reference)))
-            quote = await db.scalar(select(Quote).where(Quote.id == item.quote_id).with_for_update().execution_options(populate_existing=True))
-            provider = await db.get(ProviderProfile, quote.provider_id)
-            valid = (not prior_adverse and item.status == 'pending' and demand.status == 'selection_pending' and item.expires_at > datetime.now(UTC)
-                     and quote.status == 'selected' and quote.version == item.quote_version and demand.revision == item.request_revision
-                     and provider.active and provider.kyc_status == 'verified' and booking.status == 'connection_fee_pending')
-            from app.services.contact_access import selected_contact
-            if valid and not await selected_contact(db,item):
-                valid = False
+            valid = not prior_adverse and await settle_connection(db,item,demand,booking)
             if valid:
-                try:
-                    await eligible_vehicle(db,item.vehicle_id,quote.provider_id,demand,quote.estimated_pickup,quote.estimated_delivery,own_selection=item.id)
-                except HTTPException:
-                    valid = False
-            if valid:
-                from app.api.connection_fee_policy import redeem_captured_credit
-                valid=await redeem_captured_credit(db,item)
-            if valid:
-                item.status, demand.status, quote.status, booking.status = 'paid','allocated','accepted','booking_confirmed'
                 outcome = 'captured_contact_eligible'
             else:
                 item.status = 'review_required'
@@ -262,7 +274,9 @@ async def reconcile_event(db, event_id, event_type, entity):
             expected={'refund.created':'pending','refund.processed':'processed','refund.failed':'failed'}[event_type]
             if entity.get('status')!=expected:
                 outcome='refund_event_status_mismatch'
-            else:outcome=apply_refund_entity(db,item,refund,entity)
+            else:
+                outcome=apply_refund_entity(db,item,refund,entity)
+                await notify_refund_outcome(db,item,demand,refund,outcome)
         else:
             item.payment_status='refund_review'
             outcome='unmatched_refund_obligation_contact_locked'
@@ -275,6 +289,47 @@ async def reconcile_event(db, event_id, event_type, entity):
         item.status='refund_requested'
     db.add(ConnectionFeeEvent(selection_id=item.id, gateway_event_id=event_id, event_type=event_type, outcome=outcome, details=details))
     audit(db, None, 'connection.payment_reconciled', 'demand_selection', item.id, {'outcome':outcome, 'event_id':event_id})
+
+
+async def notify_refund_outcome(db,item,demand,refund,outcome):
+    """Tell the customer a refund finished. Shared by the webhook and the refund executor: whichever records the
+    outcome first sends it, and the key (our own refund obligation, never the gateway id) stops a second copy."""
+    event = {'refund_processed':EventType.REFUND_PROCESSED,'refund_failed':EventType.REFUND_FAILED}.get(outcome)
+    if event is None:
+        return
+    key = f'refund.processed:{refund.id}' if event is EventType.REFUND_PROCESSED else f'refund.failed:{refund.id}:a{refund.attempt_count}'
+    await notifications.notify(db, user_id=item.customer_id, event=event, entity_type='transport_request', entity_id=demand.id,
+                               context={'amount':refund.amount,'reference':demand.public_id}, dedupe_key=key)
+
+
+async def settle_connection(db,item,demand,booking):
+    """Shared by captured payments and credit-waived connections: the selection must still be valid,
+    the contact verified and the truck free; then any reserved credit is redeemed and the booking confirmed."""
+    quote = await db.scalar(select(Quote).where(Quote.id == item.quote_id).with_for_update().execution_options(populate_existing=True))
+    provider = await db.get(ProviderProfile, quote.provider_id)
+    valid = (item.status == 'pending' and demand.status == 'selection_pending' and item.expires_at > datetime.now(UTC)
+             and quote.status == 'selected' and quote.version == item.quote_version and demand.revision == item.request_revision
+             and provider.active and provider.kyc_status == 'verified' and booking.status == 'connection_fee_pending')
+    from app.services.contact_access import selected_contact
+    if valid and not await selected_contact(db,item):
+        valid = False
+    if valid:
+        try:
+            await eligible_vehicle(db,item.vehicle_id,quote.provider_id,demand,quote.estimated_pickup,quote.estimated_delivery,own_selection=item.id)
+        except HTTPException:
+            valid = False
+    if valid:
+        from app.api.connection_fee_policy import redeem_captured_credit
+        valid = await redeem_captured_credit(db,item)
+    if valid:
+        item.status, demand.status, quote.status, booking.status = 'paid','allocated','accepted','booking_confirmed'
+        await notifications.notify(db, user_id=provider.user_id, event=EventType.CONNECTION_CONFIRMED, entity_type='demand_selection',
+                                   entity_id=item.id, context=notice_context(demand), dedupe_key=f'connection.confirmed:{item.id}')
+        # Only now is the choice final: before this, a lapsed selection reopens the load and the other bids stay live.
+        others = await bidder_user_ids(db, demand.id, {'active'}, exclude_quote=quote.id)
+        await notifications.notify_many(db, user_ids=others, event=EventType.BID_NOT_SELECTED, entity_type='transport_request',
+                                        entity_id=demand.id, context=notice_context(demand), dedupe_key_prefix=f'bid.not_selected:{demand.id}')
+    return valid
 
 
 async def expire_due(db):

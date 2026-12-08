@@ -43,6 +43,7 @@ from app.api.vehicles import router as vehicle_router
 from app.api.matching import router as matching_router
 from app.api.drivers import router as driver_router
 from app.api.terms import router as terms_router
+from app.api.referrals import router as referrals_router
 from app.api.account_recovery import router as recovery_router
 from app.api.phone_verification import router as phone_verification_router
 from app.api.vehicle_documents import router as vehicle_document_router
@@ -97,6 +98,7 @@ app.include_router(vehicle_document_router)
 app.include_router(matching_router)
 app.include_router(driver_router)
 app.include_router(terms_router)
+app.include_router(referrals_router)
 
 
 @app.get("/", include_in_schema=False)

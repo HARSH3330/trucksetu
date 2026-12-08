@@ -26,6 +26,7 @@ from app.api.vehicle_documents import require_accepted_documents
 from app.api.terms import require_terms
 
 from app.core.routing import AuthenticationFirstRoute
+from app.services.free_connections import settled
 
 router = APIRouter(route_class=AuthenticationFirstRoute, prefix="/api/v1", tags=["bookings and trips"])
 
@@ -52,7 +53,7 @@ async def _trip_parties(
     if (getattr(booking,'route_snapshot',None) or {}).get('marketplace_mode') == 'customer_demand':
         from app.models import DemandSelection
         selection = await db.scalar(select(DemandSelection).where(DemandSelection.booking_id == booking.id))
-        if not selection or selection.status != 'paid' or selection.payment_status != 'captured' or booking.status in {'cancelled','disputed'}:
+        if not selection or not settled(selection) or booking.status in {'cancelled','disputed'}:
             raise HTTPException(409,'The trip can start only after the connection fee is paid.')
     return allocation, provider, booking
 
@@ -112,7 +113,7 @@ async def my_bookings(db: AsyncSession = Depends(get_db), user: User = Depends(r
         connection=connection_by_booking.get(item.id)
         ready=item.status not in {'connection_fee_pending','cancelled','disputed'}
         if item.route_snapshot.get('marketplace_mode')=='customer_demand':
-            ready=bool(ready and connection and connection.status=='paid' and connection.payment_status=='captured')
+            ready=bool(ready and connection and settled(connection))
         result.append({
             "trip_operations_available":ready,
             "stop_count": stops.get(item.id, 0),
@@ -220,7 +221,7 @@ async def assign_driver(trip_id: uuid.UUID, payload: DriverAssignment, db: Async
     if booking and (booking.route_snapshot or {}).get('marketplace_mode') == 'customer_demand':
         from app.models import DemandSelection
         selected = await db.scalar(select(DemandSelection).where(DemandSelection.booking_id == booking.id))
-        if not selected or selected.status != 'paid' or selected.payment_status != 'captured' or selected.driver_id != payload.driver_id or selected.vehicle_id != payload.carrier_vehicle_id:
+        if not selected or not settled(selected) or selected.driver_id != payload.driver_id or selected.vehicle_id != payload.carrier_vehicle_id:
             raise HTTPException(409, 'Assign the driver from Won jobs.')
     if booking and getattr(booking,'booking_mode',None)=='SHARED_CAPACITY':
         accepted=booking.route_snapshot or {}

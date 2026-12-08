@@ -70,3 +70,8 @@
 .bid-row .price-label{display:block;font-size:13px;font-weight:600;color:var(--muted)}
 .bid-row details{margin-top:6px}
 .bid-row summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+/* Phase 2: free connections and invite link on My requirements. */
+.free-connections{display:grid;gap:12px;margin:12px 0;padding:14px 16px;border:1px solid var(--line,#d7e3df);border-radius:8px;background:var(--panel,#f4faf7)}
+.free-connections h2{font-size:1.05rem;margin:0 0 4px}
+.invite-link{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.invite-link code{overflow-wrap:anywhere;font-size:13px}

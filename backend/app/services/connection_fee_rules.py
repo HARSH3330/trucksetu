@@ -47,8 +47,15 @@ async def cancel_connection(db,item,demand,actor,reason):
         credit=await db.scalar(select(ConnectionFeeCredit).where(ConnectionFeeCredit.id==item.credit_id).with_for_update())
         if credit.status=='reserved' and credit.reserved_selection_id==item.id:
             credit.status='available';credit.reserved_selection_id=None;item.credit_id=None
-    audit(db,actor,'connection.cancelled','demand_selection',item.id,{'refund_id':str(refund.id) if refund else None,'refund_amount':str(refund.amount) if refund else None,'contact_previously_revealed':item.contact_revealed_at is not None,'reason':reason,'requirement_reopened':demand.status=='published'})
-    return dict(status='cancelled',refund_id=str(refund.id) if refund else None,refund_amount=str(refund.amount) if refund else '0.00',refund_status=refund.status if refund else 'not_eligible_after_reveal' if item.contact_revealed_at else 'no_captured_payment')
+    credit_returned=False
+    if item.payment_status=='waived' and item.credit_id and item.contact_revealed_at is None:
+        credit=await db.scalar(select(ConnectionFeeCredit).where(ConnectionFeeCredit.id==item.credit_id).with_for_update())
+        if credit and credit.status=='redeemed' and credit.redeemed_selection_id==item.id:
+            credit.status,credit.reserved_selection_id,credit.redeemed_selection_id,credit.redeemed_at='available',None,None,None
+            credit_returned=True
+    audit(db,actor,'connection.cancelled','demand_selection',item.id,{'refund_id':str(refund.id) if refund else None,'refund_amount':str(refund.amount) if refund else None,'credit_returned':credit_returned,'contact_previously_revealed':item.contact_revealed_at is not None,'reason':reason,'requirement_reopened':demand.status=='published'})
+    status=refund.status if refund else 'not_eligible_after_reveal' if item.contact_revealed_at else 'credit_returned' if credit_returned else 'no_captured_payment'
+    return dict(status='cancelled',refund_id=str(refund.id) if refund else None,refund_amount=str(refund.amount) if refund else '0.00',refund_status=status)
 
 
 async def release_unused_credit(db,item):

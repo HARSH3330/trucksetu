@@ -91,7 +91,6 @@ def test_reveal_cancel_race_serializes_and_postreveal_has_no_refund(monkeypatch)
 
 def test_audited_failure_credit_is_unique_and_concurrent_reservation_is_single_use(monkeypatch):
     from datetime import timedelta
-    from decimal import Decimal
     configure(monkeypatch)
     monkeypatch.setattr(settings,'CONNECTION_FEE_POLICY',json.dumps({**FEE_POLICY,'tax_treatment':'additional','tax_amount':'200.00'}))
     async def exercise():
@@ -133,13 +132,11 @@ def test_audited_failure_credit_is_unique_and_concurrent_reservation_is_single_u
                     assert sorted([ar.status_code,br.status_code])==[200,409]
                     winner,loser=(a,b) if ar.status_code==200 else (b,a)
                     url='/api/v1/demand-selections/'+winner['id']
-                    assert (await client.post(url+'/order',headers=headers[0])).status_code==503 # waiver tax undecided
-                    # Historical hypothetical waiver-tax testing is superseded.
-                    # Even an old test-only override must never open checkout.
-                    monkeypatch.setattr(settings,'CONNECTION_FEE_WAIVER_TEST_TAX_AMOUNT',Decimal('200.00'))
-                    assert (await client.post(url+'/order',headers=headers[0])).status_code==503
+                    # Accountant confirmed ₹0 (credit-waived) connections on 22 Nov 2026: the credit completes checkout.
+                    waived=await client.post(url+'/order',headers=headers[0])
+                    assert waived.status_code==200 and waived.json()['waived'] is True, waived.text
                     listed=(await client.get('/api/v1/connection-credits/mine',headers=headers[0])).json()
-                    assert listed[0]['status']=='reserved' and listed[0]['redeemed_selection_id'] is None
+                    assert listed[0]['status']=='redeemed' and listed[0]['redeemed_selection_id']==winner['id']
                     assert (await apply(loser)).status_code==409
             finally:app.dependency_overrides.pop(get_connection_gateway,None)
     run_local(exercise())

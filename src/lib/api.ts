@@ -252,8 +252,13 @@ export type Conversation = {
   status: string; role: string; last_read_at: string | null;
 }
 export type ChatMessage = {id: string; sender_id: string; body: string; created_at: string}
-export type NotificationItem = {id: string; event_type: string; title: string; body: string; read: boolean; created_at: string}
+export type NotificationItem = {
+  id: string; event_type: string; title: string; body: string; read: boolean; created_at: string;
+  entity_type: string | null; entity_id: string | null; link_view: string | null;
+}
 export type NotificationFeed = {unread_count: number; items: NotificationItem[]}
+export type NotificationUnreadCount = {unread_count: number; latest_at: string | null}
+export type NotificationReadAll = {updated: number}
 export type NotificationPreferences = {
   in_app: boolean; email: boolean; sms: boolean; whatsapp: boolean;
   quiet_hours_start: string | null; quiet_hours_end: string | null;

@@ -22,11 +22,15 @@ from app.services.demand_policy import public_text, read_policy, reject_contact,
 from app.services.demand_schemas import CancelInput,AssignmentInput, BidInput, DemandInput, DraftInput, SelectionInput
 from app.services.demand_marketplace import (
     audit, bid_view, demand_for, demand_view, eligible_driver, eligible_vehicle,
-    expire_pending, expire_due, provider_for, reconcile_event, selection_for, selection_view, selection_views,
+    expire_pending, expire_due, provider_for, reconcile_event, selection_for, selection_view, selection_views, settle_connection,
+    bidder_user_ids, notice_context,
 )
+from app.services import notifications
+from app.services.notifications import EventType
 from app.services.payments import RazorpayGateway, SandboxRazorpayGateway, require_razorpay_sandbox, verify_razorpay_signature
 from app.services.contact_access import verified_contact, selected_contact
 from app.services.route_distance import fill_route_distances
+from app.services.free_connections import reward_referral, settled
 
 router = APIRouter(prefix='/api/v1', tags=['customer demand marketplace'], route_class=AuthenticationFirstRoute)
 customer = require_roles('customer')
@@ -193,8 +197,12 @@ async def edit_demand(identity: uuid.UUID, payload: DemandInput, db=Depends(get_
     await db.flush()
     item.stops.extend(RequestStop(position=index, **stop.model_dump()) for index, stop in enumerate(payload.stops, start=1))
     item.revision += 1
+    # Read who had a live bid BEFORE the bulk update expires those bids.
+    bidders = await bidder_user_ids(db,item.id,{'active'})
     await db.execute(update(Quote).where(Quote.request_id == item.id,Quote.status == 'active').values(status='expired'))
     audit(db,user.id,'demand.edited_bids_expired','transport_request',item.id,{'revision':item.revision})
+    await notifications.notify_many(db,user_ids=bidders,event=EventType.DEMAND_EDITED,entity_type='transport_request',entity_id=item.id,
+                                    context=notice_context(item),dedupe_key_prefix=f'demand.edited:{item.id}:r{item.revision}',actor_id=user.id)
     await db.commit()
     await fill_route_distances([item], datetime.now(UTC))
     return demand_view(item,True)
@@ -216,6 +224,7 @@ async def submit_bid(identity: uuid.UUID, payload: BidInput, db=Depends(get_db),
     vehicle = await eligible_vehicle(db,payload.vehicle_id,provider.id,item,payload.pickup_at,payload.delivery_at)
     await verified_contact(db,provider.id,payload.contact_kind,payload.driver_id,payload.delivery_at.date())
     quote = await db.scalar(select(Quote).where(Quote.request_id == identity,Quote.provider_id == provider.id).with_for_update())
+    revised = bool(quote and quote.status == 'active')  # a withdrawn/expired bid made live again is a new bid for the customer
     if quote:
         if quote.status not in {'active','withdrawn','expired'} or quote.version != payload.expected_version:
             raise HTTPException(409,"You can only change a bid the customer hasn't picked yet.")
@@ -231,6 +240,9 @@ async def submit_bid(identity: uuid.UUID, payload: BidInput, db=Depends(get_db),
     db.add(QuoteVersion(quote_id=quote.id,version=quote.version,final_price=payload.amount,vehicles_offered=1,notes=payload.notes,snapshot=snapshot))
     await db.flush()
     audit(db,user.id,'bid.submitted_or_revised','quote',quote.id,{'version':quote.version})
+    bid_event = EventType.BID_REVISED if revised else EventType.BID_RECEIVED
+    await notifications.notify(db,user_id=item.customer_id,event=bid_event,entity_type='transport_request',entity_id=item.id,
+                               context=notice_context(item,amount=payload.amount),dedupe_key=f'{bid_event.value}:{quote.id}:v{quote.version}',actor_id=user.id)
     await db.commit()
     return bid_view(await read_bid(db,quote.id))
 
@@ -270,6 +282,9 @@ async def withdraw_bid(identity: uuid.UUID,db=Depends(get_db),user=Depends(provi
         raise HTTPException(404,'Bid not found')
     if quote.status not in {'active','withdrawn'}:
         raise HTTPException(409,"The customer has already picked this bid, so it can't be withdrawn. Please contact support.")
+    if quote.status == 'active':  # a repeated withdraw changes nothing and tells nobody
+        await notifications.notify(db,user_id=item.customer_id,event=EventType.BID_WITHDRAWN,entity_type='transport_request',entity_id=item.id,
+                                   context=notice_context(item),dedupe_key=f'bid.withdrawn:{quote.id}:v{quote.version}',actor_id=user.id)
     quote.status = 'withdrawn'
     audit(db,user.id,'bid.withdrawn','quote',quote.id)
     await db.commit()
@@ -329,6 +344,8 @@ async def select_bid(identity: uuid.UUID,payload: SelectionInput,db=Depends(get_
     db.add(selected)
     item.status,quote.status = 'selection_pending','selected'
     audit(db,user.id,'connection.bid_selected','demand_selection',selection_id,{'booking_id':str(booking.id),'quote_version':quote.version})
+    await notifications.notify(db,user_id=quote.provider.user_id,event=EventType.BID_SELECTED,entity_type='demand_selection',entity_id=selection_id,
+                               context=notice_context(item),dedupe_key=f'bid.selected:{selection_id}',actor_id=user.id)
     await db.commit()
     return selection_view(selected)
 
@@ -371,7 +388,7 @@ async def checkout_order(identity: uuid.UUID,request: Request,db=Depends(get_db)
     await enforce_rate_limit(request,'connection-checkout',10,60,str(user.id))
     item,demand = await selection_for(db,identity)
     owner(demand,user)
-    if item.payment_status == 'captured':
+    if item.payment_status in {'captured','waived'}:
         return {'already_paid':True,'selection_id':str(item.id)}
     if item.status != 'pending':
         raise HTTPException(409,'This bid is no longer waiting for payment. Refresh the page.')
@@ -382,7 +399,7 @@ async def checkout_order(identity: uuid.UUID,request: Request,db=Depends(get_db)
     if item.order_state != 'not_created':
         raise HTTPException(409,"Your payment is already being processed. Please wait — don't pay again.")
     if item.credit_id:
-        raise HTTPException(503,'Platform connection fee waived. Checkout is blocked pending tax and accounting confirmation')
+        return await waive_with_credit(db,item,demand,user)
     item.order_state = 'creating'
     amount,currency = item.fee_amount,item.currency
     await db.commit()  # No database transaction while calling the gateway.
@@ -436,7 +453,7 @@ async def confirm_assignment(identity: uuid.UUID,payload: AssignmentInput,db=Dep
     quote = await db.get(Quote,item.quote_id)
     if quote.provider_id != provider.id:
         raise HTTPException(404,"We couldn't find this booking. Refresh the page.")
-    if item.status != 'paid' or item.payment_status != 'captured':
+    if not settled(item):
         raise HTTPException(409,'Assign a driver after the connection fee is paid.')
     if item.driver_id and item.driver_id != payload.driver_id:
         raise HTTPException(409,'To change the driver after the customer saw their number, please contact support.')
@@ -447,11 +464,31 @@ async def confirm_assignment(identity: uuid.UUID,payload: AssignmentInput,db=Dep
     trip = await db.scalar(select(Trip).join(BookingAllocation).where(BookingAllocation.booking_id == item.booking_id))
     item.driver_id = driver.id
     audit(db,user.id,'connection.assignment_confirmed','demand_selection',item.id,{'trip_id':str(trip.id),'driver_id':str(driver.id)})
+    # Staged before assign_driver, which commits; if it raises, get_db rolls the notification back with it.
+    booking = await db.get(Booking,item.booking_id)
+    await notifications.notify(db,user_id=demand.customer_id,event=EventType.ASSIGNMENT_CONFIRMED,entity_type='booking',entity_id=item.booking_id,
+                               context=notice_context(demand,reference=booking.public_id),dedupe_key=f'assignment.confirmed:{item.id}:{driver.id}',actor_id=user.id)
     if trip.status == 'booking_confirmed':
         await assign_driver(trip.id,DriverAssignment(driver_id=driver.id,carrier_vehicle_id=item.vehicle_id),db,user)
     else:
         await db.commit()
     return selection_view(item)
+
+
+async def waive_with_credit(db,item,demand,user):
+    """A reserved credit pays the whole fee: no payment order, recorded as 'waived' (accountant confirmed 2026-11-22)."""
+    from app.models import ConnectionFeeCredit
+    credit = await db.scalar(select(ConnectionFeeCredit).where(ConnectionFeeCredit.id == item.credit_id).with_for_update())
+    if not credit or credit.status != 'reserved' or credit.reserved_selection_id != item.id:
+        raise HTTPException(409,'Your free connection could not be used. Refresh the page and try again.')
+    booking = await db.scalar(select(Booking).where(Booking.id == item.booking_id).with_for_update())
+    item.payment_status, item.order_state = 'waived','waived'
+    if not await settle_connection(db,item,demand,booking):
+        raise HTTPException(409,'This bid can no longer be chosen. Refresh the page and choose again.')
+    item.fee_snapshot = {**item.fee_snapshot,'waiver_tax_treatment':'confirmed'}
+    audit(db,user.id,'connection.fee_waived_by_credit','demand_selection',item.id,{'credit_id':str(credit.id),'source_kind':credit.source_kind})
+    await db.commit()
+    return {'status':'paid','waived':True,'selection_id':str(item.id)}
 
 
 @router.get('/demand-selections/{identity}/contact')
@@ -469,7 +506,7 @@ async def read_contact(identity,response,db,user,*,reveal):
     item,demand = await selection_for(db,identity)
     owner(demand,user)
     booking = await db.get(Booking,item.booking_id)
-    if item.status != 'paid' or item.payment_status != 'captured' or booking.status in {'cancelled','disputed'}:
+    if not settled(item) or booking.status in {'cancelled','disputed'}:
         await db.commit()
         if reveal:raise HTTPException(409,"Contact details aren't available for this booking yet.")
         return {'state':'locked'}
@@ -481,7 +518,11 @@ async def read_contact(identity,response,db,user,*,reveal):
         return {'state':'unavailable','notice':'Purchased contact needs operations review; do not pay again.'}
     if not item.contact_revealed_at:
         item.contact_revealed_at=datetime.now(UTC)
-        audit(db,user.id,'connection.contact_revealed','demand_selection',item.id,{'basis':'backend_verified_captured_payment'})
+        basis='credit_waived_connection' if item.payment_status=='waived' else 'backend_verified_captured_payment'
+        audit(db,user.id,'connection.contact_revealed','demand_selection',item.id,{'basis':basis})
+        if item.payment_status=='captured':
+            # The fee is no longer refundable after reveal, so this is when a referral earns its reward.
+            await reward_referral(db,item.customer_id,item.contact_revealed_at)
     result = {'state':'unlocked','contact_kind':proof.kind,'contact_name':public_text(proof.name),'phone':proof.phone,'phone_verified':proof.phone_verified,'email':proof.email or None,
               'notice':'Purchased for this booking. Revisit without paying again. Previously viewed contact cannot be made unseen.'}
     trip = await db.scalar(select(Trip).join(BookingAllocation).where(BookingAllocation.booking_id == item.booking_id))
@@ -507,9 +548,13 @@ async def cancel_demand(identity: uuid.UUID,payload: CancelInput,db=Depends(get_
     if any(selection.contact_revealed_at for selection in selections) and not payload.confirm_after_reveal:
         raise HTTPException(409,'You have already seen the contact details, so cancelling now gives no refund. Confirm if you still want to cancel.')
     from app.services.connection_fee_rules import cancel_connection
+    # Read live bidders before cancel_connection moves the chosen bid to 'cancelled'.
+    bidders = await bidder_user_ids(db,item.id,{'active','selected','accepted'})
     outcomes=[await cancel_connection(db,selection,item,user.id,payload.reason) for selection in selections if selection.status in {'pending','paid','refund_requested','cancelled'}]
     item.status='cancelled'
     audit(db,user.id,'demand.cancelled','transport_request',item.id,{'reason':public_text(payload.reason)})
+    await notifications.notify_many(db,user_ids=bidders,event=EventType.DEMAND_CANCELLED,entity_type='transport_request',entity_id=item.id,
+                                    context=notice_context(item),dedupe_key_prefix=f'demand.cancelled:{item.id}',actor_id=user.id)
     await db.commit()
     return {'status':'cancelled','connections':outcomes}
 

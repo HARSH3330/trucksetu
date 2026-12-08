@@ -221,6 +221,14 @@ body{line-height:1.5}
 @media (prefers-reduced-motion:reduce){:root *,:root *::before,:root *::after{animation:none!important;transition:none!important}}
 /* Phones get the same header actions as laptops: the notifications bell stays visible. */
 @media (max-width:800px){:root .icon-btn{display:grid;place-items:center;width:44px;height:44px;flex:none}}
+/* Signed in, the header also holds Sign out, the notifications bell and the avatar, so the full link row
+   needs about 1120px. Below that, collapse the links into the menu (as under 1000px) so the bell stays visible. */
+@media (min-width:1001px) and (max-width:1180px){
+  :root .nav:has(.header-signout) nav{display:none;position:absolute;top:72px;left:0;right:0;background:white;padding:10px;border-bottom:1px solid var(--line);box-shadow:none}
+  :root .nav:has(.header-signout) nav.open{display:grid}
+  :root .nav:has(.header-signout) .menu{display:grid}
+  :root .nav:has(.header-signout) .header-actions{gap:6px}
+}
 /* Sign out lives in the menu on phones so the header always fits. */
 :root .nav-signout{display:none}
 @media (max-width:800px){:root .header-signout{display:none}:root .nav nav.open .nav-signout{display:block;text-align:left;font-weight:700;color:#b42318}}
@@ -237,3 +245,17 @@ body{line-height:1.5}
 /* Expected format under fixed-format inputs; turns into a warning once the typed value would be refused. */
 :root .format-hint{display:block;margin-top:4px;color:var(--muted);font-size:13px;font-weight:500;line-height:1.4}
 :root .format-hint.format-warning{color:#9a3427}
+
+/* Marketplace notifications: unread badge on the header bell and notification actions */
+:root .icon-btn{position:relative}
+.notification-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:var(--orange);color:#fff;border:2px solid #fff;font-size:11px;font-weight:800;line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
+.notification-toolbar{display:flex;justify-content:flex-end;margin-bottom:10px}
+.notification-list .notification-mark-all,.notification-list .notification-actions>button{min-height:44px;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:0 14px;display:inline-flex;align-items:center;gap:6px;font-weight:700}
+.notification-list .notification-actions>button svg,.notification-list .notification-mark-all svg{width:16px;height:16px}
+.notification-list .notification-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.notification-list .notification-open{background:var(--ink);color:#fff;border-color:var(--ink)}
+.notification-list button:disabled{opacity:.55;cursor:not-allowed}
+.notification-list button:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+.notification-unread-tag{display:inline-block;font-style:normal;font-size:11px;font-weight:800;color:#9a4a0b;background:#fff0e6;border-radius:6px;padding:2px 7px;margin-bottom:4px}
+.notification-list>p.notification-error{color:#9f1d1d;background:#fff1f1;border:1px solid #f3c4c4;border-radius:8px;padding:10px 12px}
+@media(max-width:800px){.notification-list article{flex-wrap:wrap}.notification-list .notification-actions{width:100%}}

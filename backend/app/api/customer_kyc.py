@@ -10,6 +10,7 @@ from app.api.auth import require_roles
 from app.core.database import get_db
 from app.core.routing import AuthenticationFirstRoute
 from app.models import CustomerKYCApplication,CustomerKYCDocument,AuditLog,User
+from app.core.config import settings
 from app.services.dependencies import get_private_document_storage
 from app.services.customer_kyc import customer_document_policy,current_application,clean_document,may_restart_application,customer_consent_policy,application_consent
 
@@ -171,6 +172,9 @@ async def review(identity:uuid.UUID,payload:Review,db=Depends(get_db),user=Depen
             document.status=payload.document_decisions[document.id]
     item.status=payload.decision;item.reviewed_by=user.id;item.reviewed_at=datetime.now(UTC);item.decision_reason=payload.reason
     audit(db,user.id,'reviewed',item,{'previous':previous,'decision':payload.decision,'reason':payload.reason,'document_decisions':{str(k):v for k,v in payload.document_decisions.items()}})
+    if payload.decision=='verified' and previous!='verified' and settings.ENABLE_WELCOME_CREDIT:
+        from app.services.free_connections import issue_welcome_credit
+        await issue_welcome_credit(db,await db.get(User,item.user_id),user.id)
     await db.commit()
     return await view(db,item)
 

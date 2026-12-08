@@ -2,7 +2,8 @@
 from datetime import UTC, datetime
 from sqlalchemy import select
 from app.models import ConnectionFeeRefundRequest
-from app.services.demand_marketplace import selection_for, audit
+from app.models import TransportRequest
+from app.services.demand_marketplace import selection_for, audit, notify_refund_outcome
 from app.services.payments import SandboxRazorpayGateway, RefundGatewayError
 
 
@@ -121,7 +122,9 @@ async def execute_refund(factory,identity,gateway=None):
                 entity=await gateway.fetch_refund(payment_id,created['id'])
         async with factory() as db:
             item,refund=await locked_refund(db,identity)
-            apply_refund_entity(db,item,refund,entity)
+            outcome=apply_refund_entity(db,item,refund,entity)
+            # Same transaction as the recorded outcome; the webhook may arrive later and finds it already handled.
+            await notify_refund_outcome(db,item,await db.get(TransportRequest,item.request_id),refund,outcome)
             await db.commit()
             return refund_view(refund)
     except (RefundGatewayError,ValueError,KeyError,TypeError) as error:

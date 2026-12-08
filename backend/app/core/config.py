@@ -154,6 +154,8 @@ class Settings(BaseSettings):
     ENABLE_AUTOMATED_KYC: bool = False
     ENABLE_INTERSTATE: bool = False
     ENABLE_PROMOTIONS: bool = False
+    # One free connection when a customer's PAN is approved (owner decision 2026-11-22). Off until the owner turns it on.
+    ENABLE_WELCOME_CREDIT: bool = False
     ENABLE_HAZARDOUS_CARGO: bool = False
     PILOT_ORIGIN_CITIES: Annotated[List[str], NoDecode] = ["Delhi"]
     PILOT_DESTINATION_CITIES: Annotated[List[str], NoDecode] = ["Delhi", "Gurugram", "Noida"]

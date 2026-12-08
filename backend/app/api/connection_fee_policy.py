@@ -10,6 +10,7 @@ from app.core.routing import AuthenticationFirstRoute
 from app.models import ConnectionFeeCredit
 from app.services.demand_marketplace import selection_for,selection_view,audit
 from app.services.connection_fee_rules import cancel_connection
+from app.services.free_connections import settled
 from app.services.demand_schemas import ReasonInput,CancelInput
 
 router=APIRouter(prefix='/api/v1',tags=['connection fee policy'],route_class=AuthenticationFirstRoute)
@@ -21,7 +22,8 @@ class ApplyCredit(BaseModel):
 
 
 def credit_view(item):
-    return dict(id=str(item.id),status=item.status,label='Platform connection fee waived',source_selection_id=str(item.source_selection_id),reserved_selection_id=str(item.reserved_selection_id) if item.reserved_selection_id else None,redeemed_selection_id=str(item.redeemed_selection_id) if item.redeemed_selection_id else None,tax_treatment='pending_confirmation',expiry='unresolved',transferability='unresolved',invalid_contact_rules='unresolved')
+    expired=item.status=='available' and item.expires_at is not None and item.expires_at<=datetime.now(UTC)
+    return dict(id=str(item.id),kind=item.source_kind,status='expired' if expired else item.status,label='Platform connection fee waived',source_selection_id=str(item.source_selection_id) if item.source_selection_id else None,reserved_selection_id=str(item.reserved_selection_id) if item.reserved_selection_id else None,redeemed_selection_id=str(item.redeemed_selection_id) if item.redeemed_selection_id else None,expires_at=item.expires_at.isoformat() if item.expires_at else None,tax_treatment='confirmed',transferability='not_transferable')
 
 
 @router.get('/connection-credits/mine')
@@ -46,8 +48,8 @@ async def confirm_failure(identity:uuid.UUID,payload:ReasonInput,db=Depends(get_
     item,demand=await selection_for(db,identity)
     prior=await db.scalar(select(ConnectionFeeCredit).where(ConnectionFeeCredit.source_selection_id==item.id))
     if prior:return credit_view(prior)
-    if item.status!='paid' or item.payment_status!='captured' or not item.contact_revealed_at:
-        raise HTTPException(409,'Confirm provider failure only after a captured and revealed connection')
+    if not settled(item) or not item.contact_revealed_at:
+        raise HTTPException(409,'Confirm provider failure only after a paid or credit-waived connection whose contact was revealed')
     if user.id==item.customer_id:raise HTTPException(403,'Independent administrator confirmation is required')
     credit=ConnectionFeeCredit(customer_id=item.customer_id,source_selection_id=item.id,issued_by=user.id,reason=payload.reason)
     db.add(credit);await db.flush()
@@ -68,8 +70,10 @@ async def apply_credit(identity:uuid.UUID,payload:ApplyCredit,db=Depends(get_db)
     if not credit or credit.customer_id!=user.id:raise HTTPException(404,'Credit not found')
     if credit.source_selection_id==item.id or credit.status not in {'available','reserved'} or (credit.status=='reserved' and credit.reserved_selection_id!=item.id):
         raise HTTPException(409,'Credit is already reserved or redeemed')
+    if credit.status=='available' and credit.expires_at is not None and credit.expires_at<=datetime.now(UTC):
+        raise HTTPException(409,'This free connection has expired.')
     credit.status='reserved';credit.reserved_selection_id=item.id;item.credit_id=credit.id
-    item.fee_snapshot={**item.fee_snapshot,'connection_fee_waived':True,'waiver_label':'Platform connection fee waived','waiver_tax_treatment':'pending_confirmation'}
+    item.fee_snapshot={**item.fee_snapshot,'connection_fee_waived':True,'waiver_label':'Platform connection fee waived','waiver_tax_treatment':'confirmed'}
     audit(db,user.id,'connection.credit_reserved','demand_selection',item.id,{'credit_id':str(credit.id)})
     await db.commit()
     return selection_view(item)

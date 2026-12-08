@@ -732,7 +732,10 @@ class NotificationPreference(Base):
 
 class Notification(Base):
     __tablename__ = "notifications"
-    __table_args__ = (Index("ix_notifications_user_unread", "user_id", "read_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_notifications_user_unread", "user_id", "read_at", "created_at"),
+        Index("uq_notifications_dedupe_key", "dedupe_key", unique=True),
+    )
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -743,6 +746,9 @@ class Notification(Base):
     data: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Unique per business event + recipient (retries/replays create one row). Null for rows created before 20261208_35.
+    dedupe_key: Mapped[str | None] = mapped_column(String(200))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class NotificationDelivery(Base):
@@ -951,13 +957,41 @@ class ConnectionFeeRefundRequest(Base):
 
 class ConnectionFeeCredit(Base):
     __tablename__='connection_fee_credits'
+    __table_args__=(
+        # One welcome credit per customer account; one referral credit per person per referral.
+        Index('uq_welcome_credit_per_customer','customer_id',unique=True,postgresql_where=text("source_kind = 'welcome'")),
+        Index('uq_referral_credit_per_person','source_referral_id','customer_id',unique=True,postgresql_where=text('source_referral_id IS NOT NULL')),
+    )
     id: Mapped[uuid.UUID] = mapped_column(Uuid,primary_key=True,default=uuid.uuid4)
     customer_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False)
-    source_selection_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('demand_selections.id'),nullable=False,unique=True)
-    issued_by: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False)
+    # provider_failure (admin-confirmed), welcome (PAN approved) or referral (owner decision 2026-11-22).
+    source_kind: Mapped[str] = mapped_column(String(30),nullable=False,default='provider_failure',server_default='provider_failure')
+    source_selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('demand_selections.id'),nullable=True,unique=True)
+    source_referral_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('referrals.id'),nullable=True)
+    issued_by: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('users.id'),nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),nullable=True)
     reason: Mapped[str] = mapped_column(Text,nullable=False)
     status: Mapped[str] = mapped_column(String(30),nullable=False,default='available')
     reserved_selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('demand_selections.id'),unique=True)
     redeemed_selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('demand_selections.id'),unique=True)
     redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class ReferralCode(Base):
+    __tablename__='referral_codes'
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),primary_key=True)
+    code: Mapped[str] = mapped_column(String(16),nullable=False,unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class Referral(Base):
+    __tablename__='referrals'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid,primary_key=True,default=uuid.uuid4)
+    referrer_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False,index=True)
+    referred_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False,unique=True)
+    code: Mapped[str] = mapped_column(String(16),nullable=False)
+    # pending -> rewarded | limit_reached
+    status: Mapped[str] = mapped_column(String(20),nullable=False,default='pending',server_default='pending')
+    rewarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())

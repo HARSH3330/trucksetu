@@ -18,6 +18,7 @@ export function connectionRefundMessage(status:string,amount:string,currency='IN
  if(status==='failed'||status==='review_required')return `Refund needs operations review. The ${full} refund obligation remains open and contact is blocked.`
  if(status==='processed')return `Refund status recorded as processed: ${full}. Contact access remains blocked.`
  if(status==='no_captured_payment')return 'Connection cancelled. No captured payment is recorded and no refund has been executed.'
+ if(status==='credit_returned')return 'Connection cancelled. Your free connection is back in your account to use on another bid.'
  return 'Connection cancelled. Contact was revealed; ordinary cancellation has no refund.'
 }
 
@@ -49,3 +50,6 @@ export function routeEnds(item:{pickup_city:string;destination_city:string;picku
   const from=item.pickup_address?.trim(),to=item.destination_address?.trim()
   return from&&to?{from,to,exact:true}:{from:item.pickup_city,to:item.destination_city,exact:false}
 }
+
+/** Paid with money or waived with a free-connection credit: the contact can be unlocked. */
+export const connectionSettled=(item:{status:string;payment_status:string})=>item.status==='paid'&&['captured','waived'].includes(item.payment_status)

@@ -46,6 +46,8 @@ class SignupInput(BaseModel):
     role: str = "customer"
     privacy_notice_version: str | None = Field(default=None, min_length=1, max_length=80)
     terms_version: str | None = Field(default=None, min_length=1, max_length=80)
+    # From an invite link (?ref=CODE); an unknown code never blocks sign-up.
+    referral_code: str | None = Field(default=None, max_length=16, pattern=r"^[A-Za-z0-9]*$")
 
     @field_validator('mobile',mode='before')
     @classmethod
@@ -127,6 +129,8 @@ async def signup(payload: SignupInput, request: Request, db: AsyncSession = Depe
         raise HTTPException(409, "An account already exists for this email")
     user = User(full_name=payload.full_name.strip(), email=email, mobile=payload.mobile, password_hash=get_password_hash(payload.password))
     user.roles.append(UserRole(role=role)); db.add(user); await db.flush()
+    from app.services.free_connections import record_referral
+    await record_referral(db, user, payload.referral_code)
     if payload.privacy_notice_version:
         db.add(AuditLog(actor_id=user.id, action="legal.privacy_acknowledged", entity_type="user", entity_id=user.id,
                         after={"version": payload.privacy_notice_version, "source": "registration"}))
@@ -163,6 +167,7 @@ class GoogleSignInInput(BaseModel):
     role: str | None = Field(default=None, max_length=30)
     privacy_notice_version: str | None = Field(default=None, min_length=1, max_length=80)
     mobile: str | None = None
+    referral_code: str | None = Field(default=None, max_length=16, pattern=r"^[A-Za-z0-9]*$")
 
     @field_validator('mobile',mode='before')
     @classmethod
@@ -219,6 +224,8 @@ async def google_sign_in(payload: GoogleSignInInput, request: Request, db: Async
         raise HTTPException(status.HTTP_409_CONFLICT, "This account was just created. Continue with Google again to sign in.") from exc
     db.add(AuditLog(actor_id=user.id, action="legal.privacy_acknowledged", entity_type="user", entity_id=user.id, after={"version": payload.privacy_notice_version, "source": "google_registration"}))
     db.add(AuditLog(actor_id=user.id, action="auth.google_signup", entity_type="user", entity_id=user.id, after={"google_subject": subject, "role": role}))
+    from app.services.free_connections import record_referral
+    await record_referral(db, user, payload.referral_code)
     return {"status": "signed_in", **await issue_session(user, request, db)}
 
 

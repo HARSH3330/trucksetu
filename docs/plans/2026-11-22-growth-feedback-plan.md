@@ -138,3 +138,20 @@ These change who pays, when, or who holds money. Nothing here should be built un
 6. **Phase 4:** decide whether to pursue the success fee, escrow or credit terms, or broker mode at all, after advice.
 
 **Recommended start:** approve Phase 1 (no money or database change), answer decision 2, and start the measurement report. That gives real evidence before changing the fee.
+
+---
+
+## 5. Owner decisions for Phase 2 (22 November 2026)
+
+- **Welcome credit:** 1 free connection (₹99 fee waived) per new customer, issued when their PAN verification is approved. Limited to one per PAN and one per phone number.
+- **Expiry:** welcome and referral credits expire 90 days after they are issued. Existing provider-failure credits keep their current rules.
+- **Referral reward:** when a referred customer completes their **first paid booking**, both the referrer and the new customer get 1 free connection. This is on top of the new customer's welcome credit.
+- **Who can refer:** customers only, with at most 5 referral rewards per referrer per calendar month.
+- **Switches:** welcome credits behind `ENABLE_WELCOME_CREDIT` and referrals behind `ENABLE_PROMOTIONS`, both off until the owner turns them on after release.
+- **Still open:** the accountant should confirm the tax treatment of a ₹0 (credit-waived) connection. Live checkout already handles waived fees for provider-failure credits.
+
+**Follow-up decisions (22 November 2026):**
+- **Tax:** the accountant confirmed a ₹0 (credit-waived) connection is fine, so the "fee waived" checkout block is removed. A credit completes the connection without a Razorpay order, recorded as payment status `waived`. This also makes the existing provider-failure credits usable.
+- **Cancelling a credit-waived connection:** before contact reveal, the credit returns to the customer. After reveal, it counts as used.
+- **One per PAN:** PAN numbers are not stored. The server enforces one welcome credit per account and per phone number, and the customer-verification review shows a reminder to check that the PAN isn't already on another account.
+- **Referral reward trigger:** the referred customer **reveals the contact** of their first connection paid with money. Before reveal the ₹99 is still fully refundable, so paying and cancelling earns nothing. A credit-waived connection doesn't count either, so welcome credits can't be farmed into referral rewards.

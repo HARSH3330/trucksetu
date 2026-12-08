@@ -3,6 +3,7 @@ import {publicFetch,saveSession,sessionFetch,type CurrentUser} from '../lib/api'
 import {PRIVACY_VERSION} from '../lib/privacy-notice'
 import SignupConsent from './SignupConsent'
 import {PhoneField,ROLE_CHOICES} from './SignupHelp'
+import {readReferral} from '../lib/referral'
 
 type GoogleApi={accounts:{id:{initialize:(o:object)=>void;renderButton:(el:HTMLElement,o:object)=>void}}}
 type Session={access_token:string;user:CurrentUser}
@@ -60,7 +61,7 @@ export default function GoogleSignIn({signedIn}:{signedIn:(user:CurrentUser)=>vo
     return()=>{alive=false}},[])
 
   if(pending)return <GoogleRoleStep email={pending.email} role={role} mobile={mobile} agreed={agreed} busy={busy} onRole={setRole} onMobile={setMobile} onAgree={setAgreed}
-    onCreate={()=>void send({credential:pending.credential,role,mobile:mobile.trim()||null,privacy_notice_version:PRIVACY_VERSION})} onCancel={()=>{setPending(null);setAgreed(false)}}/>
+    onCreate={()=>void send({credential:pending.credential,role,mobile:mobile.trim()||null,privacy_notice_version:PRIVACY_VERSION,...(readReferral()?{referral_code:readReferral()}:{})})} onCancel={()=>{setPending(null);setAgreed(false)}}/>
   return <div className="google-signin" hidden={!available&&!error}>
     <div ref={holder} className="google-button" aria-label="Continue with Google"/>
     {error&&<p className="form-error" role="alert">{error}</p>}

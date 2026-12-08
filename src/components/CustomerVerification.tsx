@@ -94,6 +94,7 @@ export function CustomerVerification({admin=false}:{admin?:boolean}){
      </article>)}</div>
      {['under_review','verified'].includes(active.status)&&<div className="customer-review-form">
       <label>Customer review decision<select value={decision} onChange={e=>setDecision(e.target.value)}>{active.status==='under_review'?<><option value="verified">Verify</option><option value="resubmit_required">Request resubmission</option><option value="rejected">Reject</option></>:<option value="suspended">Suspend</option>}</select></label>
+      <p className="demand-note">Approving can give this customer one free connection. Free connections are one per PAN: check this PAN is not already on another account before approving.</p>
       <label>Customer review reason<textarea value={reason} minLength={10} maxLength={2000} placeholder="At least 10 characters, e.g. PAN checked and matches the account" onChange={e=>setReason(e.target.value)}/></label>
       {decision==='verified'&&!allAccepted&&<p className="customer-review-hint">Set every document to Accept before verifying.</p>}
       <button disabled={busy||reason.trim().length<10||(decision==='verified'&&!allAccepted)} onClick={()=>void action(async()=>{await apiFetch(`/customer-kyc/admin/applications/${active.id}/review`,{method:'POST',body:JSON.stringify({decision,reason,document_decisions:Object.fromEntries(Object.entries(decisions).filter(([,v])=>v))})});setItem(null);await load();setMessage('Customer review recorded.')})}><BadgeCheck/>Record customer review</button>
