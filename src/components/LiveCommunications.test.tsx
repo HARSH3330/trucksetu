@@ -66,6 +66,24 @@ describe('notification actions',()=>{
     expect(navigate).toHaveBeenCalledWith('requirements')
     expect(changed).not.toHaveBeenCalled()
   })
+  it('Open on a support reply opens the support panel instead of a page',async()=>{
+    const fetcher=vi.fn(),navigate=vi.fn(),changed=vi.fn(),openSupport=vi.fn(),openAdminSupport=vi.fn()
+    await openNotification(item({read:true,link_view:'support'}),{fetcher,navigate,changed,openSupport,openAdminSupport})
+    expect(openSupport).toHaveBeenCalledOnce()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(openAdminSupport).not.toHaveBeenCalled()
+  })
+  it('Open on a new support message takes an admin to the support inbox',async()=>{
+    const fetcher=vi.fn(),navigate=vi.fn(),changed=vi.fn(),openSupport=vi.fn(),openAdminSupport=vi.fn()
+    await openNotification(item({read:true,link_view:'admin-support'}),{fetcher,navigate,changed,openSupport,openAdminSupport})
+    expect(openAdminSupport).toHaveBeenCalledOnce()
+    expect(navigate).toHaveBeenCalledWith('admin')
+    expect(openSupport).not.toHaveBeenCalled()
+  })
+  it('shows Open for support notifications',()=>{
+    const html=renderToStaticMarkup(<NotificationList feed={{unread_count:0,items:[item({read:true,link_view:'support',title:'TransivoX Support replied'})]}} busy={false} error="" onOpen={noop} onMarkRead={noop} onMarkAll={noop}/>)
+    expect(html).toMatch(/aria-label="Open: TransivoX Support replied"/)
+  })
   it('read-all posts once, reloads the feed and signals the badge',async()=>{
     const calls:string[]=[]
     const reloaded:NotificationFeed={unread_count:0,items:[item({read:true})]}

@@ -51,6 +51,9 @@ class EventType(str, Enum):
     REFUND_PROCESSED = 'refund.processed'
     REFUND_FAILED = 'refund.failed'
     CHAT_MESSAGE = 'chat.message'
+    SUPPORT_USER_MESSAGE = 'support.user_message'
+    SUPPORT_REPLY = 'support.reply'
+    SUPPORT_RESOLVED = 'support.resolved'
 
 
 def format_inr(amount: Decimal | int) -> str:
@@ -164,6 +167,16 @@ _TEMPLATES: dict[EventType, Callable[[dict[str, Any]], tuple[str, str]]] = {
     EventType.CHAT_MESSAGE: lambda c: (
         'New booking message',
         c.get('message') or 'You have a new message about your booking.'),
+    # Support chat: context is only the conversation reference; message text never goes into notifications.
+    EventType.SUPPORT_USER_MESSAGE: lambda c: (
+        'New support message',
+        f'Open the support inbox to reply.{" Reference: " + c["reference"] + "." if "reference" in c else ""}'),
+    EventType.SUPPORT_REPLY: lambda c: (
+        'TransivoX Support replied',
+        f'Open your support chat{_on(c.get("reference"), " ")} to read the reply.'),
+    EventType.SUPPORT_RESOLVED: lambda c: (
+        'Your support conversation was resolved',
+        f'We have marked your conversation{_on(c.get("reference"), " ")} as resolved. Reply within 7 days if you still need help.'),
 }
 
 _LINK_VIEWS: dict[EventType, str] = {
@@ -181,6 +194,9 @@ _LINK_VIEWS: dict[EventType, str] = {
     EventType.DEMAND_CANCELLED: 'loads',
     EventType.ASSIGNMENT_CONFIRMED: 'bookings',
     EventType.CHAT_MESSAGE: 'communications',
+    EventType.SUPPORT_USER_MESSAGE: 'admin-support',
+    EventType.SUPPORT_REPLY: 'support',
+    EventType.SUPPORT_RESOLVED: 'support',
 }
 
 

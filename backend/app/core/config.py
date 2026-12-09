@@ -157,6 +157,10 @@ class Settings(BaseSettings):
     # One free connection when a customer's PAN is approved (owner decision 2026-11-22). Off until the owner turns it on.
     ENABLE_WELCOME_CREDIT: bool = False
     ENABLE_HAZARDOUS_CARGO: bool = False
+    # Support chat ("Chat with TransivoX"). Ships dark: every support endpoint except /support/config returns 404 while off.
+    SUPPORT_CHAT_ENABLED: bool = False
+    # Team inbox that gets a generic "new support message" email (no message text). Empty = no email.
+    SUPPORT_ALERT_EMAIL: str = ""
     PILOT_ORIGIN_CITIES: Annotated[List[str], NoDecode] = ["Delhi"]
     PILOT_DESTINATION_CITIES: Annotated[List[str], NoDecode] = ["Delhi", "Gurugram", "Noida"]
 

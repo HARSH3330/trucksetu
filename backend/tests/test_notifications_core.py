@@ -31,6 +31,7 @@ EXPECTED_EVENTS = {
     'bid.received', 'bid.revised', 'bid.withdrawn', 'bid.selected', 'bid.not_selected',
     'connection.confirmed', 'selection.expired', 'selection.lapsed', 'demand.edited', 'demand.cancelled',
     'assignment.confirmed', 'refund.processed', 'refund.failed', 'chat.message',
+    'support.user_message', 'support.reply', 'support.resolved',
 }
 
 
@@ -96,8 +97,9 @@ def test_link_views_send_people_to_the_right_screen():
     provider = {EventType.BID_SELECTED, EventType.BID_NOT_SELECTED, EventType.CONNECTION_CONFIRMED, EventType.SELECTION_EXPIRED,
                 EventType.DEMAND_EDITED, EventType.DEMAND_CANCELLED}
     for event in EventType:
+        support = {EventType.SUPPORT_USER_MESSAGE: 'admin-support', EventType.SUPPORT_REPLY: 'support', EventType.SUPPORT_RESOLVED: 'support'}
         expected = ('requirements' if event in customer else 'loads' if event in provider
-                    else 'bookings' if event is EventType.ASSIGNMENT_CONFIRMED else 'communications')
+                    else 'bookings' if event is EventType.ASSIGNMENT_CONFIRMED else support.get(event, 'communications'))
         assert link_view_for(event) == expected
 
 

@@ -3,6 +3,7 @@ import {ArrowRight, Bell, Check, CheckCheck, Clock3, ExternalLink, MessageCircle
 import {ApiError, apiFetch, type ChatMessage, type Conversation, type CurrentUser, type NotificationFeed, type NotificationItem, type NotificationPreferences} from '../lib/api'
 import type {View} from '../lib/routes'
 import {notifyNotificationsChanged} from '../lib/useUnreadNotifications'
+import {openSupportChat,requestAdminSupportInbox} from '../lib/support'
 import './LiveCommunications.css'
 
 type Booking = {id:string;public_id:string;status:string;pickup:string;destination:string}
@@ -16,12 +17,20 @@ export function notificationLink(item:Pick<NotificationItem,'link_view'>):View|n
   return LINK_VIEWS.find(view=>view===item.link_view)??null
 }
 
-export async function openNotification(item:NotificationItem,{fetcher,navigate,changed}:{fetcher:Fetcher;navigate:(view:View)=>void;changed:()=>void}){
+/** Support links open the chat panel or the admin inbox rather than a page. */
+const SUPPORT_LINKS=['support','admin-support'] as const
+export function notificationOpens(item:Pick<NotificationItem,'link_view'>):boolean{
+  return notificationLink(item)!==null||SUPPORT_LINKS.some(link=>link===item.link_view)
+}
+
+export async function openNotification(item:NotificationItem,{fetcher,navigate,changed,openSupport=openSupportChat,openAdminSupport=requestAdminSupportInbox}:{fetcher:Fetcher;navigate:(view:View)=>void;changed:()=>void;openSupport?:()=>void;openAdminSupport?:()=>void}){
   const target=notificationLink(item)
   if(!item.read){
     try{await fetcher(`/notifications/${item.id}/read`,{method:'POST'});changed()}
     catch{/* opening the linked screen matters more than the read marker; it stays unread */}
   }
+  if(item.link_view==='support'){openSupport();return}
+  if(item.link_view==='admin-support'){openAdminSupport();navigate('admin');return}
   if(target)navigate(target)
 }
 
@@ -36,7 +45,7 @@ export function NotificationList({feed,busy,error,onOpen,onMarkRead,onMarkAll}:{
   return <div className="notification-list">
     {feed.items.length>0&&<div className="notification-toolbar"><button type="button" className="notification-mark-all" disabled={!unread||busy} onClick={onMarkAll}><CheckCheck aria-hidden="true"/> Mark all as read</button></div>}
     {error&&<p className="notification-error" role="alert">{error}</p>}
-    {feed.items.map(item=>{const target=onOpen?notificationLink(item):null;return <article className={!item.read?'unread':''} key={item.id}><span aria-hidden="true"><Bell/></span><div>{!item.read&&<em className="notification-unread-tag">Unread</em>}<b>{item.title}</b><p>{item.body}</p><small><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString('en-IN')}</time></small></div><div className="notification-actions">{target&&<button type="button" className="notification-open" aria-label={`Open: ${item.title}`} disabled={busy} onClick={()=>onOpen?.(item)}><ExternalLink aria-hidden="true"/>Open</button>}{!item.read&&<button type="button" disabled={busy} onClick={()=>onMarkRead(item.id)}><Check aria-hidden="true"/> Mark read</button>}</div></article>})}
+    {feed.items.map(item=>{const target=Boolean(onOpen)&&notificationOpens(item);return <article className={!item.read?'unread':''} key={item.id}><span aria-hidden="true"><Bell/></span><div>{!item.read&&<em className="notification-unread-tag">Unread</em>}<b>{item.title}</b><p>{item.body}</p><small><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString('en-IN')}</time></small></div><div className="notification-actions">{target&&<button type="button" className="notification-open" aria-label={`Open: ${item.title}`} disabled={busy} onClick={()=>onOpen?.(item)}><ExternalLink aria-hidden="true"/>Open</button>}{!item.read&&<button type="button" disabled={busy} onClick={()=>onMarkRead(item.id)}><Check aria-hidden="true"/> Mark read</button>}</div></article>})}
     {!feed.items.length&&<div className="empty-state">No notifications yet.</div>}
   </div>
 }

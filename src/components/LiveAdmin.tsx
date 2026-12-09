@@ -1,6 +1,8 @@
 import ConnectionFeeReview from './ConnectionFeeReview'
 import AdminRecords,{type Tab as RecordsTab} from './AdminRecords'
 import SharedMatchReview from './SharedMatchReview'
+import SupportInbox from './SupportInbox'
+import {OPEN_ADMIN_SUPPORT_EVENT,consumeAdminSupportRequest} from '../lib/support'
 import {useEffect, useState} from 'react'
 import {AlertTriangle, BadgeCheck, CheckCircle2, FileText, IndianRupee, LockKeyhole, PackageCheck, ReceiptIndianRupee, Route, ShieldCheck, Ticket, Truck, UsersRound} from 'lucide-react'
 import {ApiError, apiFetch} from '../lib/api'
@@ -52,16 +54,28 @@ export default function LiveAdmin({openKyc,openVehicles,openOperations,superadmi
   const [records,setRecords]=useState<{tab:RecordsTab;key:number}>({tab:'users',key:0})
   // Disputes are reviewed in the records list, which can resolve them; the trust centre is the participant view.
   function openDisputes(){setRecords(current=>({tab:'disputes',key:current.key+1}));requestAnimationFrame(()=>document.getElementById('admin-records')?.scrollIntoView({behavior:'smooth',block:'start'}))}
+  // The inbox is always rendered once the console is ready, so scroll straight away (animation frames can be skipped in background tabs).
+  // Focus first: a focus() call after starting a smooth scroll cancels the scroll in Chromium.
+  function openSupportInbox(){document.getElementById('admin-support-title')?.focus({preventScroll:true});document.getElementById('admin-support')?.scrollIntoView({behavior:'smooth',block:'start'})}
   function load(){setState('loading');Promise.all([apiFetch<Health>('/admin/marketplace-health'),apiFetch<Funnel>('/admin/analytics/funnel')]).then(([a,b])=>{setHealth(a);setFunnel(b);setState('ready')}).catch(error=>setState(error instanceof ApiError&&[401,403].includes(error.status)?'forbidden':'error'))}
   useEffect(load,[])
+  // Support notifications link here; scroll to the inbox once the console has rendered.
+  useEffect(()=>{
+    if(state!=='ready')return
+    if(consumeAdminSupportRequest())openSupportInbox()
+    const requested=()=>{if(consumeAdminSupportRequest())openSupportInbox()}
+    window.addEventListener(OPEN_ADMIN_SUPPORT_EVENT,requested)
+    return()=>window.removeEventListener(OPEN_ADMIN_SUPPORT_EVENT,requested)
+  },[state])
   if(state==='loading')return <main className="page"><div className="empty-state">Loading marketplace operations…</div></main>
   if(state==='forbidden')return <main className="page"><div className="empty-state"><b>Administrator access required</b><p>This area is not available to customer or provider accounts.</p></div></main>
   if(state==='error'||!health||!funnel)return <main className="page"><div className="empty-state"><b>Operations unavailable</b><button onClick={load}>Retry</button></div></main>
   const max=Math.max(1,...funnel.funnel.map(item=>item.count))
   return <main className="page admin-page">
     <div className="page-title"><span className="kicker">OPERATIONS</span><h1>Marketplace control centre</h1><p>Check what needs a decision, then manage people, requirements and bookings.</p></div>
-    <nav className="fleet-tabs admin-links" aria-label="Admin areas"><button onClick={openKyc}>Verification</button><button onClick={openVehicles}>Truck approvals</button>{([['bookings','Bookings'],['trips','Trips'],['payments','Payments'],['invoices','Invoices']] as const).map(([view,label])=><button key={view} onClick={()=>openOperations(view)}>{label}</button>)}<button onClick={openDisputes}>Disputes</button></nav>
+    <nav className="fleet-tabs admin-links" aria-label="Admin areas"><button onClick={openKyc}>Verification</button><button onClick={openVehicles}>Truck approvals</button>{([['bookings','Bookings'],['trips','Trips'],['payments','Payments'],['invoices','Invoices']] as const).map(([view,label])=><button key={view} onClick={()=>openOperations(view)}>{label}</button>)}<button onClick={openDisputes}>Disputes</button><button onClick={openSupportInbox}>Support inbox</button></nav>
     <AdminOverview health={health} openKyc={openKyc} openVehicles={openVehicles} openDisputes={openDisputes}/>
+    <SupportInbox/>
     <AdminRecords key={records.key} initialTab={records.tab} superadmin={superadmin}/>
     <ConnectionFeeReview/>
     <SharedMatchReview/>

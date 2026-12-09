@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 from app.core.config import settings
 from app.core.time import INDIA, utc_datetime
+from app.services.support import BODY_MAX, clean_body
 
 
 class StopCreate(BaseModel):
@@ -515,3 +516,56 @@ class AnalyticsEventCreate(BaseModel):
     entity_type: str | None = Field(default=None, max_length=50)
     entity_id: uuid.UUID | None = None
     properties: dict = Field(default_factory=dict)
+
+
+# ── Support chat (contract 2026-12-08) ───────────────────────────────────────
+SupportTopic = Literal['booking', 'payment', 'verification', 'account', 'other']
+
+
+def _support_text(value: str) -> str:
+    cleaned = clean_body(value)
+    if not 1 <= len(cleaned) <= BODY_MAX:
+        raise ValueError(f'Message must be 1 to {BODY_MAX} characters')
+    return cleaned
+
+
+class SupportThreadCreate(BaseModel):
+    topic: SupportTopic
+    booking_id: uuid.UUID | None = None
+    # Raw input cap; the cleaned text must be 1-2000 characters.
+    message: str = Field(max_length=4000)
+
+    @field_validator('message')
+    @classmethod
+    def clean_message(cls, value: str) -> str:
+        return _support_text(value)
+
+
+class SupportMessageCreate(BaseModel):
+    body: str = Field(max_length=4000)
+
+    @field_validator('body')
+    @classmethod
+    def clean_text(cls, value: str) -> str:
+        return _support_text(value)
+
+
+class SupportStatusUpdate(BaseModel):
+    status: Literal['resolved', 'closed', 'open']
+    reason: str | None = Field(default=None, max_length=1000)
+
+    @field_validator('reason')
+    @classmethod
+    def clean_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = ' '.join(clean_body(value).split())
+        if not 3 <= len(cleaned) <= 500:
+            raise ValueError('Reason must be 3 to 500 characters')
+        return cleaned
+
+    @model_validator(mode='after')
+    def closing_needs_reason(self) -> 'SupportStatusUpdate':
+        if self.status == 'closed' and not self.reason:
+            raise ValueError('A reason is required to close a conversation')
+        return self

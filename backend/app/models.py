@@ -995,3 +995,45 @@ class Referral(Base):
     status: Mapped[str] = mapped_column(String(20),nullable=False,default='pending',server_default='pending')
     rewarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class SupportThread(Base):
+    """A user's support conversation with the TransivoX team (design 2026-12-08). Kept for audit; never edited by users."""
+    __tablename__ = 'support_threads'
+    __table_args__ = (
+        Index('uq_support_threads_public_id', 'public_id', unique=True),
+        Index('ix_support_threads_user_status', 'user_id', 'status'),
+        Index('ix_support_threads_status_last_message', 'status', 'last_message_at'),
+        CheckConstraint("topic IN ('booking','payment','verification','account','other')", name='ck_support_threads_topic'),
+        CheckConstraint("status IN ('open','awaiting_user','resolved','closed')", name='ck_support_threads_status'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    public_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('users.id'), nullable=False)
+    topic: Mapped[str] = mapped_column(String(20), nullable=False)
+    booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('bookings.id'), nullable=True)
+    # open (waiting on TransivoX) -> awaiting_user (admin replied) -> resolved (user may reopen for 7 days) | closed (final)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default='open', server_default='open')
+    priority: Mapped[str] = mapped_column(String(20), nullable=False, default='normal', server_default='normal')
+    assigned_admin_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('users.id'), nullable=True)
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    user_last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    admin_last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SupportMessage(Base):
+    __tablename__ = 'support_messages'
+    __table_args__ = (
+        Index('ix_support_messages_thread_created', 'thread_id', 'created_at'),
+        CheckConstraint("sender_role IN ('user','admin','system')", name='ck_support_messages_sender_role'),
+        CheckConstraint('char_length(body) BETWEEN 1 AND 2000', name='ck_support_messages_body_length'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('support_threads.id', ondelete='CASCADE'), nullable=False)
+    # Null for system messages (support-hours notice).
+    sender_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    sender_role: Mapped[str] = mapped_column(String(10), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

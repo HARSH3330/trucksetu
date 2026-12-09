@@ -33,6 +33,7 @@ from app.api.capacity import router as capacity_router
 from app.api.shared_bookings import router as shared_booking_router
 from app.api.trust import router as trust_router
 from app.api.communications import router as communications_router
+from app.api.support import router as support_router
 from app.api.ai import router as ai_router
 from app.api.operations import router as operations_router
 from app.api.auth import router as auth_router
@@ -85,6 +86,7 @@ app.include_router(capacity_router)
 app.include_router(shared_booking_router)
 app.include_router(trust_router)
 app.include_router(communications_router)
+app.include_router(support_router)
 app.include_router(ai_router)
 app.include_router(operations_router)
 app.include_router(auth_router)
