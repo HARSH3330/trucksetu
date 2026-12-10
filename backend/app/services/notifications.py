@@ -48,6 +48,7 @@ class EventType(str, Enum):
     SELECTION_LAPSED = 'selection.lapsed'
     DEMAND_EDITED = 'demand.edited'
     DEMAND_CANCELLED = 'demand.cancelled'
+    DEMAND_POSTED = 'demand.posted'
     ASSIGNMENT_CONFIRMED = 'assignment.confirmed'
     REFUND_PROCESSED = 'refund.processed'
     REFUND_FAILED = 'refund.failed'
@@ -156,6 +157,9 @@ _TEMPLATES: dict[EventType, Callable[[dict[str, Any]], tuple[str, str]]] = {
     EventType.DEMAND_CANCELLED: lambda c: (
         f'The customer cancelled the load{_on(c.get("route"), " ")}',
         'No further action is needed from you for this load.'),
+    EventType.DEMAND_POSTED: lambda c: (
+        f'New load posted{_on(c.get("route"), ": ")}',
+        'A customer has posted a new load. Open Loads to see the details and place your bid.'),
     EventType.ASSIGNMENT_CONFIRMED: lambda c: (
         f'Driver assigned for your booking{_on(c.get("reference"), " ")}',
         'The truck owner has assigned a driver and truck. Open your booking to see the details.'),
@@ -193,6 +197,7 @@ _LINK_VIEWS: dict[EventType, str] = {
     EventType.SELECTION_EXPIRED: 'loads',
     EventType.DEMAND_EDITED: 'loads',
     EventType.DEMAND_CANCELLED: 'loads',
+    EventType.DEMAND_POSTED: 'loads',
     EventType.ASSIGNMENT_CONFIRMED: 'bookings',
     EventType.CHAT_MESSAGE: 'communications',
     EventType.SUPPORT_USER_MESSAGE: 'admin-support',

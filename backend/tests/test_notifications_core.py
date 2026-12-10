@@ -29,7 +29,7 @@ def fresh_request_budget(monkeypatch):
 
 EXPECTED_EVENTS = {
     'bid.received', 'bid.revised', 'bid.withdrawn', 'bid.selected', 'bid.not_selected',
-    'connection.confirmed', 'selection.expired', 'selection.lapsed', 'demand.edited', 'demand.cancelled',
+    'connection.confirmed', 'selection.expired', 'selection.lapsed', 'demand.edited', 'demand.cancelled', 'demand.posted',
     'assignment.confirmed', 'refund.processed', 'refund.failed', 'chat.message',
     'support.user_message', 'support.reply', 'support.resolved',
 }
@@ -95,7 +95,7 @@ def test_contact_details_and_length_bounds_are_enforced():
 def test_link_views_send_people_to_the_right_screen():
     customer = {EventType.BID_RECEIVED, EventType.BID_REVISED, EventType.BID_WITHDRAWN, EventType.REFUND_PROCESSED, EventType.REFUND_FAILED, EventType.SELECTION_LAPSED}
     provider = {EventType.BID_SELECTED, EventType.BID_NOT_SELECTED, EventType.CONNECTION_CONFIRMED, EventType.SELECTION_EXPIRED,
-                EventType.DEMAND_EDITED, EventType.DEMAND_CANCELLED}
+                EventType.DEMAND_EDITED, EventType.DEMAND_CANCELLED, EventType.DEMAND_POSTED}
     for event in EventType:
         support = {EventType.SUPPORT_USER_MESSAGE: 'admin-support', EventType.SUPPORT_REPLY: 'support', EventType.SUPPORT_RESOLVED: 'support'}
         expected = ('requirements' if event in customer else 'loads' if event in provider

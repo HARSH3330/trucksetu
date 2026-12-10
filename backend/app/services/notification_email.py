@@ -36,12 +36,14 @@ EMAIL_EVENTS = frozenset({
     'selection.expired',      # truck owner: customer didn't pay in time (you lost this load)
     'selection.lapsed',       # customer: your payment time ran out, load is open again
     'demand.cancelled',       # truck owner: customer cancelled the load you bid on
+    'demand.posted',          # every truck owner: a customer posted a new load
 })
 MAX_ATTEMPTS = 5
 RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2))
 CLAIM_FOR = timedelta(minutes=10)
 BATCH = 20
 SEND_TIMEOUT_SECONDS = 20.0
+SWEEP_BUDGET_SECONDS = 40.0  # keep one request's sweep well inside the serverless time limit; later sweeps send the rest
 
 _queued: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar('notification_emails_queued', default=None)
 
@@ -101,37 +103,47 @@ async def _claim(db: Any, now: datetime) -> list[tuple[uuid.UUID, str, str, str,
     return [(row[0], row[1], row[2], row[3], row[4] + 1) for row in rows]
 
 
+async def _send_one(db: Any, claim: tuple, sender_factory: Any, result: dict[str, int]) -> None:
+    identity, recipient, title, body, attempts = claim
+    error = reference = None
+    try:
+        sender = sender_factory()
+        sender.subject = f'TransivoX: {title}'[:200]
+        reference = await asyncio.wait_for(sender.send(recipient, email_text(title, body)), timeout=SEND_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - one failure must not stop the batch
+        error = type(exc).__name__
+    item = await db.get(NotificationDelivery, identity)
+    now = datetime.now(UTC)
+    if error is None:
+        item.status, item.sent_at, item.next_attempt_at = 'sent', now, None
+        item.provider_reference, item.last_error = str(reference)[:200], None
+        result['sent'] += 1
+    else:
+        item.last_error = error
+        item.next_attempt_at = retry_at(attempts, now)
+        if item.next_attempt_at is None:
+            item.status = 'failed'
+            result['failed'] += 1
+        else:
+            result['retrying'] += 1
+        logger.warning('Notification email failed: delivery=%s attempt=%d error=%s', identity, attempts, error)
+    await db.commit()
+
+
 async def send_due_emails(session_factory: Any, *, sender_factory: Any = SmtpEmailProvider) -> dict[str, int]:
-    """Send every due email once. Never raises for a single bad address or SMTP error."""
+    """Send due emails in batches until none are left or the time budget is spent. Never raises for one bad send."""
     result = {'sent': 0, 'retrying': 0, 'failed': 0}
     if not email_enabled():
         return result
+    clock = asyncio.get_running_loop().time
+    started = clock()
     async with session_factory() as db:
-        claimed = await _claim(db, datetime.now(UTC))
-        for identity, recipient, title, body, attempts in claimed:
-            error = None
-            try:
-                sender = sender_factory()
-                sender.subject = f'TransivoX: {title}'[:200]
-                reference = await asyncio.wait_for(sender.send(recipient, email_text(title, body)), timeout=SEND_TIMEOUT_SECONDS)
-            except Exception as exc:  # noqa: BLE001 - one failure must not stop the batch
-                error = type(exc).__name__
-            item = await db.get(NotificationDelivery, identity)
-            now = datetime.now(UTC)
-            if error is None:
-                item.status, item.sent_at, item.next_attempt_at = 'sent', now, None
-                item.provider_reference, item.last_error = str(reference)[:200], None
-                result['sent'] += 1
-            else:
-                item.last_error = error
-                item.next_attempt_at = retry_at(attempts, now)
-                if item.next_attempt_at is None:
-                    item.status = 'failed'
-                    result['failed'] += 1
-                else:
-                    result['retrying'] += 1
-                logger.warning('Notification email failed: delivery=%s attempt=%d error=%s', identity, attempts, error)
-            await db.commit()
+        while clock() - started < SWEEP_BUDGET_SECONDS:
+            claimed = await _claim(db, datetime.now(UTC))
+            if not claimed:
+                break
+            for claim in claimed:
+                await _send_one(db, claim, sender_factory, result)
     return result
 
 

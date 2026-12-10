@@ -15,7 +15,7 @@ from app.core.database import acquire_idempotency_lock, get_db
 from app.core.rate_limit import enforce_rate_limit
 from app.core.routing import AuthenticationFirstRoute
 from app.models import (
-    Booking, BookingAllocation, CargoItem, ConnectionFeeEvent, RequestStop, DemandDraft, DemandSelection, ProviderProfile, Quote, QuoteVersion, TransportRequest, Trip,
+    Booking, BookingAllocation, CargoItem, ConnectionFeeEvent, RequestStop, DemandDraft, DemandSelection, ProviderProfile, Quote, QuoteVersion, TransportRequest, Trip, User, UserRole,
 )
 from app.schemas import DriverAssignment
 from app.services.demand_policy import public_text, read_policy, reject_contact, require_policy
@@ -125,6 +125,12 @@ async def publish_demand(payload: DemandInput, db=Depends(get_db), user=Depends(
     if draft:
         await db.delete(draft)
     audit(db, user.id, 'demand.published', 'transport_request', item.id, {'revision':item.revision})
+    # Every active truck-owner account hears about a new load (in-app, plus email when their email is verified).
+    owners = await db.scalars(select(UserRole.user_id).join(User, User.id == UserRole.user_id).where(
+        UserRole.role.in_(['provider', 'fleet_owner']), User.status == 'active').distinct())
+    await notifications.notify_many(db, user_ids=list(owners), event=EventType.DEMAND_POSTED, entity_type='transport_request',
+                                    entity_id=item.id, context=notice_context(item), dedupe_key_prefix=f'demand.posted:{item.id}',
+                                    actor_id=user.id)
     await db.commit()
     # Work out the road distance now so truck owners and the customer see it straight away; saved by get_db.
     await fill_route_distances([item], datetime.now(UTC))

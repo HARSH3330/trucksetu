@@ -129,3 +129,30 @@ def test_email_preference_off_and_non_email_events_queue_nothing(monkeypatch):
                 await db.commit()
             assert await deliveries(factory) == []
     run_local(scenario())
+
+
+def test_new_load_alerts_every_active_truck_owner_and_emails_those_with_verified_email(monkeypatch):
+    async def scenario():
+        async with migrated_schema() as (_, factory):
+            monkeypatch.setattr(database, 'get_session_factory', lambda: factory)
+            email_on(monkeypatch)
+            outbox = Outbox().install(monkeypatch)
+            headers, payload, _, _ = await actors_and_payload(factory)
+            async with factory() as db:
+                from app.models import UserRole
+                owner_ids = set(await db.scalars(select(UserRole.user_id).where(UserRole.role.in_(['provider', 'fleet_owner']))))
+                owners = [await db.get(User, identity) for identity in owner_ids]
+                owners[0].email_verified = True
+                for other in owners[1:]:
+                    other.email_verified = False
+                await db.commit()
+                verified_email = owners[0].email
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
+                demand = await client.post('/api/v1/demands', headers=headers[0], json=payload)
+                assert demand.status_code == 201, demand.text
+            async with factory() as db:
+                alerted = set(await db.scalars(select(Notification.user_id).where(Notification.event_type == 'demand.posted')))
+            assert alerted == owner_ids and owner_ids
+            assert [recipient for recipient, _, _ in outbox.sent] == [verified_email]
+            assert outbox.sent[0][1] == 'TransivoX: New load posted: Delhi → Noida'
+    run_local(scenario())
