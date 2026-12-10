@@ -94,3 +94,10 @@ class ReasonInput(BaseModel):
 
 class CancelInput(ReasonInput):
     confirm_after_reveal: bool = False
+
+
+class PaymentProof(BaseModel):
+    """What Razorpay Checkout hands the browser after a successful payment."""
+    razorpay_order_id: str = Field(pattern=r'^order_[A-Za-z0-9]{1,90}$')
+    razorpay_payment_id: str = Field(pattern=r'^pay_[A-Za-z0-9]{1,90}$')
+    razorpay_signature: str = Field(pattern=r'^[0-9a-f]{64}$')

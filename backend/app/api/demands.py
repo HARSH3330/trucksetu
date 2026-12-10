@@ -1,4 +1,5 @@
 """Customer-led requirements, bidding and separately accounted connection fees."""
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -19,7 +20,7 @@ from app.models import (
 )
 from app.schemas import DriverAssignment
 from app.services.demand_policy import public_text, read_policy, reject_contact, require_policy
-from app.services.demand_schemas import CancelInput,AssignmentInput, BidInput, DemandInput, DraftInput, SelectionInput
+from app.services.demand_schemas import CancelInput,AssignmentInput, BidInput, DemandInput, DraftInput, PaymentProof, SelectionInput
 from app.services.demand_marketplace import (
     audit, bid_view, demand_for, demand_view, eligible_driver, eligible_vehicle,
     expire_pending, expire_due, provider_for, reconcile_event, selection_for, selection_view, selection_views, settle_connection,
@@ -27,7 +28,10 @@ from app.services.demand_marketplace import (
 )
 from app.services import notifications
 from app.services.notifications import EventType
-from app.services.payments import RazorpayGateway, SandboxRazorpayGateway, require_razorpay_sandbox, verify_razorpay_signature
+from app.services.payments import (
+    GatewayError, RazorpayGateway, SandboxRazorpayGateway, razorpay_key_mode, require_razorpay_sandbox,
+    verify_checkout_signature, verify_razorpay_signature,
+)
 from app.services.contact_access import verified_contact, selected_contact
 from app.services.route_distance import fill_route_distances
 from app.services.free_connections import reward_referral, settled
@@ -36,6 +40,7 @@ router = APIRouter(prefix='/api/v1', tags=['customer demand marketplace'], route
 customer = require_roles('customer')
 provider_role = require_roles('provider','fleet_owner')
 participant = require_roles('customer','provider','fleet_owner','admin','superadmin')
+logger = logging.getLogger('transivox.payments')
 
 
 def get_connection_gateway():
@@ -44,6 +49,53 @@ def get_connection_gateway():
         except RuntimeError:raise HTTPException(503,'Sandbox payment configuration is unavailable') from None
         return SandboxRazorpayGateway()
     return RazorpayGateway()
+
+
+def connection_receipt(identity: uuid.UUID) -> str:
+    return 'connect-'+identity.hex[:24]
+
+
+def gateway_failure(exc: Exception) -> dict:
+    """Non-secret facts about a gateway failure, for logs and the audit trail."""
+    details = exc.details() if isinstance(exc, GatewayError) else {'status_code':None,'code':type(exc).__name__,'description':None}
+    return {**details,'key_mode':razorpay_key_mode()}
+
+
+def order_reply(item, order_id: str, *, simulated: bool = False) -> dict:
+    return {'order_id':order_id,'amount':int(item.fee_amount*100),'currency':item.currency,'key_id':settings.RAZORPAY_KEY_ID,'status':'pending',
+            'local_simulation':bool(simulated and settings.APP_ENV == 'test')}
+
+
+async def reconcile_unknown_order(db, gateway, identity: uuid.UUID) -> bool:
+    """A checkout whose order call failed or whose answer was lost: ask Razorpay by receipt.
+
+    No matching order means nothing can have been paid, so the selection may try again. A matching order is adopted.
+    An order with a different amount is left for a person to review. Raises GatewayError if Razorpay can't be asked.
+    """
+    lookup = getattr(gateway,'orders_for_receipt',None)
+    if lookup is None:
+        return False
+    item,_ = await selection_for(db,identity)
+    if item.order_state != 'unknown' or item.gateway_order_id:
+        return False
+    await db.commit()  # No database transaction while calling the gateway.
+    orders = await lookup(connection_receipt(identity))
+    item,_ = await selection_for(db,identity)
+    if item.order_state != 'unknown' or item.gateway_order_id:
+        return False
+    match = next((order for order in orders if isinstance(order.get('id'),str) and len(order['id']) <= 100
+                  and order.get('amount') == int(item.fee_amount*100) and order.get('currency') == item.currency),None)
+    if orders and match is None:
+        audit(db,None,'connection.order_reconciliation_mismatch','demand_selection',identity,{'orders_found':len(orders)})
+        await db.commit()
+        return False
+    if match:
+        item.gateway_order_id,item.order_state = match['id'],'created'
+    else:
+        item.order_state = 'not_created'
+    audit(db,None,'connection.order_reconciled','demand_selection',identity,{'order_found':bool(match)})
+    await db.commit()
+    return True
 
 
 def owner(item, user):
@@ -298,7 +350,11 @@ async def withdraw_bid(identity: uuid.UUID,db=Depends(get_db),user=Depends(provi
 
 
 @router.post('/demands/{identity}/select',status_code=201)
-async def select_bid(identity: uuid.UUID,payload: SelectionInput,db=Depends(get_db),user=Depends(customer)):
+async def select_bid(identity: uuid.UUID,payload: SelectionInput,db=Depends(get_db),user=Depends(customer),gateway=Depends(get_connection_gateway)):
+    return await _select_bid(identity,payload,db,user,gateway,retried=False)
+
+
+async def _select_bid(identity,payload,db,user,gateway,*,retried):
     policy,fee = require_policy(),require_policy('fee')
     await require_terms(db,user.id)
     item = await demand_for(db,identity,lock=True)
@@ -319,6 +375,16 @@ async def select_bid(identity: uuid.UUID,payload: SelectionInput,db=Depends(get_
     unsettled = DemandSelection.order_state.in_(['creating','unknown']) | (DemandSelection.payment_status == 'disputed') | open_order | (DemandSelection.gateway_order_id.is_not(None) & DemandSelection.status.in_(['pending','paid']))
     prior_checkout = await db.scalar(select(DemandSelection.id).where(DemandSelection.request_id == identity, unsettled).limit(1))
     if prior_checkout:
+        # A checkout whose order call failed used to block this load for good. Ask Razorpay: no order means no money.
+        prior = await db.get(DemandSelection,prior_checkout)
+        if not retried and prior is not None and prior.order_state == 'unknown' and not prior.gateway_order_id:
+            try:
+                changed = await reconcile_unknown_order(db,gateway,prior.id)
+            except RuntimeError as exc:
+                logger.warning('Razorpay order reconciliation failed: %s',gateway_failure(exc))
+                changed = False
+            if changed:
+                return await _select_bid(identity,payload,db,user,gateway,retried=True)
         raise HTTPException(409,'Your last payment is still being confirmed. Please wait a few minutes before trying again.')
     if not payload.accept_terms or payload.accepted_fee_policy_version != fee.version:
         raise HTTPException(422,'Review and accept the current connection-fee terms')
@@ -400,8 +466,18 @@ async def checkout_order(identity: uuid.UUID,request: Request,db=Depends(get_db)
         raise HTTPException(409,'This bid is no longer waiting for payment. Refresh the page.')
     if not await selected_contact(db,item):
         raise HTTPException(409,"The truck owner's contact details are unavailable, so this bid can't be paid for right now.")
+    simulated = bool(getattr(gateway,'is_simulated',False))
+    if item.order_state == 'unknown' and not item.gateway_order_id:
+        try:
+            await reconcile_unknown_order(db,gateway,identity)
+        except RuntimeError as exc:
+            logger.warning('Razorpay order reconciliation failed: %s',gateway_failure(exc))
+            raise HTTPException(503,"We couldn't reach the payment gateway. No money was taken. Please try again in a few minutes.") from None
+        item,demand = await selection_for(db,identity)
+        if item.status != 'pending':
+            raise HTTPException(409,'This bid is no longer waiting for payment. Refresh the page.')
     if item.gateway_order_id:
-        return {'order_id':item.gateway_order_id,'amount':int(item.fee_amount*100),'currency':item.currency,'key_id':settings.RAZORPAY_KEY_ID,'status':'pending','local_simulation':bool(getattr(gateway,'is_simulated',False) and settings.APP_ENV=='test')}
+        return order_reply(item,item.gateway_order_id,simulated=simulated)
     if item.order_state != 'not_created':
         raise HTTPException(409,"Your payment is already being processed. Please wait — don't pay again.")
     if item.credit_id:
@@ -410,20 +486,75 @@ async def checkout_order(identity: uuid.UUID,request: Request,db=Depends(get_db)
     amount,currency = item.fee_amount,item.currency
     await db.commit()  # No database transaction while calling the gateway.
     try:
-        order = await gateway.create_order(amount,currency,'connect-'+identity.hex[:24])
+        order = await gateway.create_order(amount,currency,connection_receipt(identity))
         if not isinstance(order.get('id'),str) or len(order['id'])>100 or order.get('amount') != int(amount*100) or order.get('currency') != currency:
-            raise RuntimeError('Unexpected gateway order')
-    except Exception:
+            raise GatewayError('Unexpected gateway order',code='UNEXPECTED_ORDER')
+    except Exception as exc:
+        failure = gateway_failure(exc)
+        logger.warning('Razorpay order creation failed: %s',failure)
         item,_ = await selection_for(db,identity)
         item.order_state = 'unknown'
-        audit(db,user.id,'connection.order_needs_reconciliation','demand_selection',identity)
+        audit(db,user.id,'connection.order_needs_reconciliation','demand_selection',identity,{'gateway':failure})
         await db.commit()
-        raise HTTPException(503,'Checkout could not be confirmed. No contact has been unlocked; contact support before retrying') from None
+        raise HTTPException(503,"We couldn't start the payment. No money was taken. Please try again in a few minutes.") from None
     item,_ = await selection_for(db,identity)
     item.gateway_order_id,item.order_state = order['id'],'created'
     await db.commit()
-    return {'order_id':order['id'],'amount':int(amount*100),'currency':currency,'key_id':settings.RAZORPAY_KEY_ID,'status':'pending',
-            'local_simulation':bool(order.get('local_simulation') and settings.APP_ENV == 'test')}
+    return order_reply(item,order['id'],simulated=bool(order.get('local_simulation')))
+
+
+@router.post('/demand-selections/{identity}/verify-payment')
+async def verify_payment(identity: uuid.UUID,payload: PaymentProof,request: Request,db=Depends(get_db),user=Depends(customer),gateway=Depends(get_connection_gateway)):
+    """Confirm a checkout the moment Razorpay returns to the browser, instead of waiting for the webhook.
+
+    The browser's word is never trusted: the signature must match, and the payment is re-read from Razorpay with
+    the server's keys. An authorised payment is captured here, so it works whatever the account's capture setting.
+    The webhook remains the backstop and is idempotent with this path.
+    """
+    await enforce_rate_limit(request,'connection-verify',20,60,str(user.id))
+    item,demand = await selection_for(db,identity)
+    owner(demand,user)
+    if item.payment_status not in {'captured','waived'}:
+        if not item.gateway_order_id or item.gateway_order_id != payload.razorpay_order_id:
+            raise HTTPException(409,"This payment doesn't match this bid. Refresh the page.")
+        if not verify_checkout_signature(payload.razorpay_order_id,payload.razorpay_payment_id,payload.razorpay_signature):
+            raise HTTPException(400,"We couldn't verify this payment. If money was taken, it will be confirmed automatically or refunded.")
+        amount,currency = item.fee_amount,item.currency
+        await db.commit()  # No database transaction while calling the gateway.
+        try:
+            entity = await gateway.fetch_payment(payload.razorpay_payment_id)
+            if entity.get('order_id') != payload.razorpay_order_id:
+                raise HTTPException(409,"This payment doesn't match this bid. Refresh the page.")
+            if entity.get('status') == 'authorized':
+                entity = await gateway.capture_payment(payload.razorpay_payment_id,amount,currency)
+        except RuntimeError as exc:
+            logger.warning('Razorpay payment confirmation failed: %s',gateway_failure(exc))
+            raise HTTPException(503,"Your payment is being confirmed. Don't pay again — this page will update in a few minutes.") from None
+        status = entity.get('status')
+        if status in {'captured','failed'} and entity.get('order_id') == payload.razorpay_order_id:
+            await reconcile_event(db,f'client-verify:{payload.razorpay_payment_id}:{status}','payment.'+status,entity)
+            await db.commit()
+        item,demand = await selection_for(db,identity)
+    result = (await selection_views(db,[item]))[0]
+    await db.commit()
+    return result
+
+
+@router.get('/admin/payment-gateway/health')
+async def payment_gateway_health(user=Depends(require_roles('admin','superadmin')),gateway=Depends(get_connection_gateway)):
+    """Tells an admin whether Razorpay accepts the configured keys. Never returns a key or secret."""
+    fee = read_policy('fee')
+    result = {'key_mode':razorpay_key_mode(),'key_secret_set':bool(settings.RAZORPAY_KEY_SECRET),
+              'webhook_secret_set':bool(settings.RAZORPAY_WEBHOOK_SECRET),'webhook_path':'/api/v1/connection-fees/webhook',
+              'real_checkout_enabled':bool(settings.ENABLE_REAL_CONNECTION_CHECKOUT and settings.CONNECTION_FEE_TAX_CONFIRMED),
+              'fee_total':str(fee.total) if fee else None,'fee_version':fee.version if fee else None}
+    try:
+        result.update(await gateway.health())
+    except RuntimeError as exc:
+        failure = gateway_failure(exc)
+        logger.warning('Razorpay health check failed: %s',failure)
+        result.update(orders_api='failed',error=failure)
+    return result
 
 
 @router.post('/connection-fees/webhook')
@@ -484,6 +615,9 @@ async def confirm_assignment(identity: uuid.UUID,payload: AssignmentInput,db=Dep
 async def waive_with_credit(db,item,demand,user):
     """A reserved credit pays the whole fee: no payment order, recorded as 'waived' (accountant confirmed 2026-11-22)."""
     from app.models import ConnectionFeeCredit
+    from app.services.free_connections import customer_verified
+    if not await customer_verified(db,user.id):
+        raise HTTPException(403,'Verify your PAN to use your free connection.')
     credit = await db.scalar(select(ConnectionFeeCredit).where(ConnectionFeeCredit.id == item.credit_id).with_for_update())
     if not credit or credit.status != 'reserved' or credit.reserved_selection_id != item.id:
         raise HTTPException(409,'Your free connection could not be used. Refresh the page and try again.')

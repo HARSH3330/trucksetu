@@ -15,21 +15,96 @@ class PaymentGateway(ABC):
     async def create_order(self, amount: Decimal, currency: str, receipt: str) -> dict[str, str | int]: ...
 
 
+class GatewayError(RuntimeError):
+    """Razorpay refused or could not be reached. Carries only Razorpay's own non-secret error fields."""
+
+    def __init__(self, message: str, *, status_code: int | None = None, code: str | None = None, description: str | None = None):
+        super().__init__(message)
+        self.status_code, self.code, self.description = status_code, code, description
+
+    def details(self) -> dict[str, object]:
+        return {'status_code': self.status_code, 'code': self.code, 'description': self.description}
+
+
+def razorpay_key_mode(key_id: str | None = None) -> str:
+    """'live', 'test', 'missing' or 'unrecognised' from the key ID prefix. Never returns the key itself."""
+    key = (settings.RAZORPAY_KEY_ID if key_id is None else key_id).strip()
+    if not key:
+        return 'missing'
+    if key.startswith('rzp_live_'):
+        return 'live'
+    if key.startswith('rzp_test_'):
+        return 'test'
+    return 'unrecognised'
+
+
+def _clean(value: object, limit: int = 300) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.replace(settings.RAZORPAY_KEY_SECRET, '[secret]') if settings.RAZORPAY_KEY_SECRET else value
+    return text[:limit]
+
+
+def gateway_error_from_response(response: httpx.Response) -> GatewayError:
+    code = description = None
+    try:
+        body = response.json()
+        error = body.get('error') if isinstance(body, dict) else None
+        if isinstance(error, dict):
+            code, description = _clean(error.get('code'), 80), _clean(error.get('description'))
+    except ValueError:
+        pass
+    return GatewayError(f'Razorpay answered HTTP {response.status_code}', status_code=response.status_code, code=code, description=description)
+
+
+def verify_checkout_signature(order_id: str, payment_id: str, signature: str) -> bool:
+    """Signature Razorpay Checkout hands the browser: HMAC-SHA256(order_id|payment_id) with the key secret."""
+    if not settings.RAZORPAY_KEY_SECRET or not all(isinstance(v, str) and v for v in (order_id, payment_id, signature)):
+        return False
+    expected = hmac.new(settings.RAZORPAY_KEY_SECRET.encode(), f'{order_id}|{payment_id}'.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
 class RazorpayGateway(PaymentGateway):
-    async def create_order(self, amount: Decimal, currency: str, receipt: str) -> dict[str, str | int]:
+    async def _live(self, method: str, path: str, **kwargs) -> dict:
         if not settings.RAZORPAY_KEY_ID or not settings.RAZORPAY_KEY_SECRET:
-            raise RuntimeError("Razorpay credentials are not configured")
-        async with httpx.AsyncClient(timeout=15) as client:
-            try:
-                response = await client.post(
-                    "https://api.razorpay.com/v1/orders",
-                    auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET),
-                    json={"amount": int(amount * 100), "currency": currency, "receipt": receipt},
-                )
-                response.raise_for_status()
-                return response.json()
-            except (httpx.HTTPError, ValueError) as exc:
-                raise RuntimeError("Payment gateway is temporarily unavailable") from exc
+            raise GatewayError("Razorpay credentials are not configured", code='CREDENTIALS_MISSING')
+        try:
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+                response = await client.request(method, "https://api.razorpay.com/v1" + path,
+                                                auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET), **kwargs)
+        except httpx.HTTPError as exc:
+            raise GatewayError("Payment gateway is temporarily unavailable", code='NETWORK', description=type(exc).__name__) from exc
+        if response.status_code >= 400:
+            raise gateway_error_from_response(response)
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise GatewayError("Payment gateway returned an unreadable answer", status_code=response.status_code) from exc
+        if not isinstance(result, dict):
+            raise GatewayError("Payment gateway returned an unexpected answer", status_code=response.status_code)
+        return result
+
+    async def create_order(self, amount: Decimal, currency: str, receipt: str) -> dict[str, str | int]:
+        return await self._live('POST', '/orders', json={"amount": int(amount * 100), "currency": currency, "receipt": receipt})
+
+    async def orders_for_receipt(self, receipt: str) -> list[dict]:
+        result = await self._live('GET', '/orders', params={'receipt': receipt, 'count': 10})
+        items = result.get('items')
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+    async def fetch_payment(self, payment_id: str) -> dict:
+        SandboxRazorpayGateway._identifier(payment_id, 'pay_')
+        return await self._live('GET', '/payments/' + payment_id)
+
+    async def capture_payment(self, payment_id: str, amount: Decimal, currency: str) -> dict:
+        SandboxRazorpayGateway._identifier(payment_id, 'pay_')
+        return await self._live('POST', '/payments/' + payment_id + '/capture', json={'amount': int(amount * 100), 'currency': currency})
+
+    async def health(self) -> dict[str, object]:
+        """Read-only probe of the configured keys: lists at most one order."""
+        await self._live('GET', '/orders', params={'count': 1})
+        return {'orders_api': 'ok'}
 
 
 def verify_razorpay_signature(body: bytes, signature: str) -> bool:
@@ -102,6 +177,15 @@ class SandboxRazorpayGateway(RazorpayGateway):
     async def fetch_payment(self, payment_id):
         self._identifier(payment_id, 'pay_')
         return await self._request('GET', '/payments/' + payment_id)
+
+    async def capture_payment(self, payment_id, amount, currency):
+        self._identifier(payment_id, 'pay_')
+        return await self._request('POST', '/payments/' + payment_id + '/capture', json={'amount': int(amount * 100), 'currency': currency})
+
+    async def orders_for_receipt(self, receipt):
+        result = await self._request('GET', '/orders', params={'receipt': receipt, 'count': 10})
+        items = result.get('items')
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
     async def list_refunds(self, payment_id):
         self._identifier(payment_id, 'pay_')
