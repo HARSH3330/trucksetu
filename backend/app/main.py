@@ -24,6 +24,7 @@ from app.core.redis import get_redis_pool
 from app.core.rate_limit import enforce_rate_limit
 from app.core.database import dispose_engine, get_engine
 from app.core.middleware import OperationsMiddleware
+from app.services.notification_email import EmailDispatchMiddleware
 from app.domain import TripStatus, VehicleOption, ensure_trip_transition, recommend_vehicle
 from app.api.requests import router as customer_marketplace_router
 from app.api.quotes import router as quotation_router
@@ -34,6 +35,7 @@ from app.api.shared_bookings import router as shared_booking_router
 from app.api.trust import router as trust_router
 from app.api.communications import router as communications_router
 from app.api.support import router as support_router
+from app.api.notification_emails import router as notification_email_router
 from app.api.ai import router as ai_router
 from app.api.operations import router as operations_router
 from app.api.auth import router as auth_router
@@ -66,6 +68,8 @@ def api_docs_urls(production: bool) -> dict[str, str | None]:
 
 
 app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=lifespan, **api_docs_urls(settings.is_production))
+# Innermost, so endpoints run in its context and it sees which requests queued notification emails.
+app.add_middleware(EmailDispatchMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
@@ -87,6 +91,7 @@ app.include_router(shared_booking_router)
 app.include_router(trust_router)
 app.include_router(communications_router)
 app.include_router(support_router)
+app.include_router(notification_email_router)
 app.include_router(ai_router)
 app.include_router(operations_router)
 app.include_router(auth_router)

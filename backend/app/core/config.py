@@ -161,6 +161,12 @@ class Settings(BaseSettings):
     SUPPORT_CHAT_ENABLED: bool = False
     # Team inbox that gets a generic "new support message" email (no message text). Empty = no email.
     SUPPORT_ALERT_EMAIL: str = ""
+    # Email copies of key marketplace notifications (new bid, bid picked / not picked, payment lapsed, load cancelled).
+    # Sent only when SMTP is configured, and only to active users with a verified email who have not turned email off.
+    NOTIFICATION_EMAILS_ENABLED: bool = True
+    # Optional shared secret for POST /api/v1/internal/notification-emails/send (retry sweep, e.g. from a cron job).
+    # Empty = endpoint disabled (404). Retries still go out whenever a later request queues a new email.
+    NOTIFICATION_EMAIL_SWEEP_TOKEN: str = ""
     PILOT_ORIGIN_CITIES: Annotated[List[str], NoDecode] = ["Delhi"]
     PILOT_DESTINATION_CITIES: Annotated[List[str], NoDecode] = ["Delhi", "Gurugram", "Noida"]
 

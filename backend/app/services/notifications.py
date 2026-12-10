@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 
 from app.models import Notification
 from app.services.demand_policy import public_text
+from app.services.notification_email import queue_email
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,7 @@ async def notify(db: Any, *, user_id: uuid.UUID, event: EventType, entity_type: 
     }
     if db.get_bind().dialect.name == 'postgresql':
         await db.execute(postgresql_insert(Notification).values(**values).on_conflict_do_nothing(index_elements=['dedupe_key']))
+        await queue_email(db, dedupe_key=dedupe_key, event=event.value)
         return
     existing = await db.scalar(select(Notification.id).where(Notification.dedupe_key == dedupe_key))
     if existing is None:
