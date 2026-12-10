@@ -99,16 +99,39 @@ async def selection_for(db, identity, *, lock=True):
     return await db.scalar(query), demand
 
 
+def _amount(value) -> str:
+    text = format(value, 'f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+
+def cargo_fit_problem(vehicle, cargo) -> str | None:
+    """Say exactly which limit a truck misses, so owners can fix the right thing (weight, load space or body size)."""
+    if cargo.weight_tonnes is not None and vehicle.maximum_payload_tonnes < cargo.weight_tonnes:
+        return (f"Weight doesn't match: this load weighs {_amount(cargo.weight_tonnes)} tonnes, but your truck can carry "
+                f"only {_amount(vehicle.maximum_payload_tonnes)} tonnes. Choose a bigger truck.")
+    if cargo.volume_m3 is not None and vehicle.maximum_volume_m3 < cargo.volume_m3:
+        return (f"Space doesn't match: this load needs {_amount(cargo.volume_m3)} m³, but your truck's load space is saved as "
+                f"only {_amount(vehicle.maximum_volume_m3)} m³ (length × width × height). If your truck's size is entered "
+                "wrong, edit the truck and enter the correct size. Otherwise, choose a bigger truck.")
+    item = 'Each parcel in this load is' if getattr(cargo, 'dimensions_are_per_package', False) else 'This load is'
+    sizes = (('Length', 'long', cargo.length_m, vehicle.internal_length_m), ('Width', 'wide', cargo.width_m, vehicle.internal_width_m),
+             ('Height', 'tall', cargo.height_m, vehicle.internal_height_m))
+    for label, word, need, room in sizes:
+        if need is not None and need > room:
+            return (f"{label} doesn't match: {item[0].lower() + item[1:]} {_amount(need)} m {word}, but your truck's body is "
+                    f"saved as only {_amount(room)} m {word}. If your truck's size is entered wrong, edit the truck. "
+                    "Otherwise, choose a bigger truck.")
+    return None
+
+
 async def eligible_vehicle(db, identity, provider_id, demand, pickup, delivery, *, own_selection=None):
     vehicle = await db.scalar(select(CarrierVehicle).where(CarrierVehicle.id == identity).with_for_update().execution_options(populate_existing=True))
     if not vehicle or vehicle.provider_id != provider_id or not vehicle_is_document_eligible(vehicle, delivery.date()):
         raise HTTPException(409, "This truck's papers (RC, insurance, fitness, pollution or permit) expire before your delivery date. Pick an earlier delivery date or renew the papers.")
     await require_accepted_documents(db, vehicle.id, delivery.date())
-    cargo = demand.cargo
-    if vehicle.maximum_payload_tonnes < cargo.weight_tonnes or vehicle.maximum_volume_m3 < cargo.volume_m3:
-        raise HTTPException(422, "This truck can't carry this much weight or volume. Choose a bigger truck.")
-    if cargo.length_m > vehicle.internal_length_m or cargo.width_m > vehicle.internal_width_m or cargo.height_m > vehicle.internal_height_m:
-        raise HTTPException(422, 'This load is too long, wide or tall for this truck. Choose a bigger truck.')
+    problem = cargo_fit_problem(vehicle, demand.cargo)
+    if problem:
+        raise HTTPException(422, problem)
     # Vehicle row serializes both new selections and existing assignment checks.
     busy = select(DemandSelection.id).join(Quote, Quote.id == DemandSelection.quote_id).where(
         DemandSelection.vehicle_id == identity,
