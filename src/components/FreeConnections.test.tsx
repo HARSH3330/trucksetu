@@ -1,6 +1,6 @@
 import {renderToStaticMarkup} from 'react-dom/server'
 import {describe,expect,it} from 'vitest'
-import FreeConnections,{usableCredits} from './FreeConnections'
+import FreeConnections,{creditWallet,feeName,usableCredits} from './FreeConnections'
 import {captureReferral,readReferral} from '../lib/referral'
 import {signupBody} from '../lib/signup'
 import {connectionRefundMessage,connectionSettled} from '../lib/demand-types'
@@ -14,9 +14,32 @@ describe('free connections panel',()=>{
     expect(usableCredits(credits,now).map(x=>x.id)).toEqual(['a','d'])
     const html=renderToStaticMarkup(<FreeConnections credits={credits} referral={{enabled:false}} now={now}/>)
     expect(html).toContain('You have 2 free connections')
-    expect(html).toContain('The ₹99 connection fee is waived')
+    expect(html).toContain('The connection fee is waived')
+    expect(html).not.toContain('₹99')
     expect(html).toContain('20 Feb 2027')
     expect(html).not.toContain('Invite a business')
+    expect(html).toContain('href="#rewards"')
+  })
+  it('names the configured fee instead of a fixed amount',()=>{
+    const html=renderToStaticMarkup(<FreeConnections credits={[credit('a','available',null)]} referral={{enabled:false}} fee={{total:'9.00',currency:'INR'}} now={now}/>)
+    expect(html).toContain('The ₹9.00 connection fee is waived')
+    expect(feeName(null)).toBe('connection fee')
+    expect(feeName({total:'not-a-number',currency:'INR'})).toBe('connection fee')
+  })
+  it('accepts the wrapped credits response and asks for PAN verification when credits are locked',()=>{
+    const wrapped={credits:[credit('a','available','2027-02-20T06:00:00Z')],can_use_credits:false,verification_required_reason:'Verify your PAN to use your free connection.'}
+    expect(creditWallet(wrapped)).toMatchObject({canUse:false,reason:'Verify your PAN to use your free connection.'})
+    expect(usableCredits(wrapped,now).map(x=>x.id)).toEqual(['a'])
+    const html=renderToStaticMarkup(<FreeConnections credits={wrapped} referral={{enabled:false}} now={now}/>)
+    expect(html).toContain('Verify your PAN to use your free connection.')
+    expect(html).not.toContain('Use my free connection')
+  })
+  it('treats a missing can_use_credits as usable and never crashes on odd payloads',()=>{
+    expect(creditWallet({credits:[credit('a','available',null)]}).canUse).toBe(true)
+    expect(creditWallet([credit('a','available',null)]).canUse).toBe(true)
+    expect(creditWallet(null)).toEqual({credits:[],canUse:true,reason:null})
+    expect(creditWallet({detail:'oops'}).credits).toEqual([])
+    expect(creditWallet([null,{id:1},credit('b','available',null)]).credits.map(x=>x.id)).toEqual(['b'])
   })
   it('renders nothing when there is no credit and invites are off',()=>{
     expect(renderToStaticMarkup(<FreeConnections credits={[credit('b','redeemed',null)]} referral={{enabled:false}} now={now}/>)).toBe('')

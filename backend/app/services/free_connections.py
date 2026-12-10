@@ -1,7 +1,8 @@
 """Free connections: welcome credits, referral rewards and the rules shared with credit-waived (₹0) connections.
 
-Owner decisions of 22 November 2026: one welcome credit when a customer's PAN is approved (one per account and per
-phone number), credits expire after 90 days, both people get one credit when a referred customer reveals the contact
+Owner decisions of 22 November 2026, updated 10 December 2026: one welcome credit as soon as a customer signs up
+(also issued, idempotently, when their PAN is approved, for customers who signed up earlier); one per account and per
+phone number. Any credit can be USED only once the customer's PAN (customer KYC) is verified. Credits expire after 90 days, both people get one credit when a referred customer reveals the contact
 of their first connection paid with money, customers only may refer, and at most 5 rewards per referrer per month.
 Switches: ENABLE_WELCOME_CREDIT (welcome) and ENABLE_PROMOTIONS (referrals); both off by default.
 """
@@ -19,12 +20,28 @@ from app.models import AuditLog, ConnectionFeeCredit, Referral, ReferralCode, Us
 CREDIT_LIFETIME = timedelta(days=90)
 MONTHLY_REFERRAL_LIMIT = 5
 INDIA = ZoneInfo('Asia/Kolkata')
+VERIFY_TO_USE_CREDIT = 'Verify your PAN to use your free connection.'
+
 CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'  # no 0/O or 1/I to misread
 
 
 def settled(item) -> bool:
     """A connection the customer may use: paid with money (captured) or waived with a credit."""
     return item.status == 'paid' and item.payment_status in {'captured', 'waived'}
+
+
+async def customer_verified(db, user_id) -> bool:
+    """True when the customer's current KYC application (PAN) is verified; the gate for using any free connection."""
+    from app.services.customer_kyc import current_application
+    if settings.APP_ENV == 'test' and settings.CUSTOMER_KYC_TEST_SIMULATION:
+        return True  # Same explicit local simulation as require_customer_kyc; never a production permission.
+    application = await current_application(db, user_id)
+    return bool(application and application.status == 'verified')
+
+
+async def credit_use_status(db, user_id) -> dict[str, object]:
+    verified = await customer_verified(db, user_id)
+    return {'can_use_credits': verified, 'verification_required_reason': None if verified else VERIFY_TO_USE_CREDIT}
 
 
 def mobile_variants(value: str | None) -> set[str]:
@@ -60,11 +77,18 @@ async def issue_welcome_credit(db, user: User | None, actor_id) -> ConnectionFee
             return None
     expires = datetime.now(UTC) + CREDIT_LIFETIME
     credit = ConnectionFeeCredit(customer_id=user.id, source_kind='welcome', issued_by=actor_id, expires_at=expires,
-                                 reason='Welcome: one free connection after PAN approval')
+                                 reason='Welcome: one free connection (usable once PAN is verified)')
     db.add(credit)
     await db.flush()
     _audit(db, actor_id, 'credit.welcome_issued', 'connection_fee_credit', credit.id, {'customer_id': str(user.id), 'expires_at': expires.isoformat()})
     return credit
+
+
+async def issue_signup_welcome_credit(db, user: User) -> ConnectionFeeCredit | None:
+    """At first sign-up: customers only, behind ENABLE_WELCOME_CREDIT. Never blocks sign-up."""
+    if not settings.ENABLE_WELCOME_CREDIT or 'customer' not in {role.role for role in user.roles}:
+        return None
+    return await issue_welcome_credit(db, user, None)
 
 
 async def referral_code_for(db, user: User) -> str:
@@ -89,6 +113,13 @@ def month_start(now: datetime) -> datetime:
 async def rewards_this_month(db, referrer_id, now: datetime) -> int:
     return int(await db.scalar(select(func.count(Referral.id)).where(
         Referral.referrer_id == referrer_id, Referral.status == 'rewarded', Referral.rewarded_at >= month_start(now))) or 0)
+
+
+async def referral_counts(db, referrer_id, now: datetime) -> dict[str, int]:
+    rows = (await db.execute(select(Referral.status, func.count(Referral.id)).where(Referral.referrer_id == referrer_id).group_by(Referral.status))).all()
+    totals = {status: int(count) for status, count in rows}
+    return {'pending': totals.get('pending', 0), 'rewarded': totals.get('rewarded', 0), 'limit_reached': totals.get('limit_reached', 0),
+            'rewards_this_month': await rewards_this_month(db, referrer_id, now)}
 
 
 async def record_referral(db, new_user: User, code: str | None) -> Referral | None:

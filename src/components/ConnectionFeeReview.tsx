@@ -3,7 +3,20 @@ import {apiFetch} from '../lib/api'
 import type {Selection} from '../lib/demand-types'
 import {money,stateLabel,connectionRefundMessage} from '../lib/demand-types'
 
-function FailureConfirmation({item}:{item:Selection}){const [reason,setReason]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);return item.status==='paid'&&item.contact_revealed_at?<div><label>Provider-failure evidence and review reason<textarea minLength={10} value={reason} onChange={e=>setReason(e.target.value)}/></label><button disabled={busy||reason.trim().length<10||message.startsWith('Provider failure recorded.')} onClick={async()=>{setBusy(true);try{await apiFetch(`/admin/demand-selections/${item.id}/provider-failure-credit`,{method:'POST',body:JSON.stringify({reason})});setMessage('Provider failure recorded. One single-use platform-fee credit issued; no refund.')}catch(error){setMessage(error instanceof Error?error.message:'Unable to record failure')}finally{setBusy(false)}}}>Confirm provider failure and issue one credit</button>{message&&<p role="status">{message}</p>}</div>:null}
+/** Support's "truck owner failed to do the job" action: reason, then an explicit confirm step, then one platform-fee credit. */
+export function FailureConfirmation({item,initialConfirming=false}:{item:Selection;initialConfirming?:boolean}){
+  const [reason,setReason]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[confirming,setConfirming]=useState(initialConfirming)
+  const done=message.startsWith('Provider failure recorded.')
+  const ready=reason.trim().length>=10
+  if(item.status!=='paid'||!item.contact_revealed_at)return null
+  async function submit(){setBusy(true);try{await apiFetch(`/admin/demand-selections/${item.id}/provider-failure-credit`,{method:'POST',body:JSON.stringify({reason:reason.trim()})});setMessage('Provider failure recorded. One single-use platform-fee credit issued; no refund.');setConfirming(false)}catch(error){setMessage(error instanceof Error?error.message:'Unable to record failure')}finally{setBusy(false)}}
+  return <div className="failure-credit">
+    <label>Provider-failure evidence and review reason<textarea minLength={10} maxLength={1000} value={reason} disabled={busy||done} onChange={e=>{setReason(e.target.value);setConfirming(false)}}/></label>
+    {!confirming?<button type="button" disabled={busy||!ready||done} onClick={()=>setConfirming(true)}>Give customer a free connection (provider failure)…</button>
+      :<div role="group" aria-label="Confirm free connection for provider failure"><p>Issue one free connection to this customer for booking {item.booking_id.slice(0,8)}? This records a provider failure, cannot be undone and moves no money.</p><button type="button" disabled={busy||!ready||done} onClick={()=>void submit()}>{busy?'Issuing…':'Confirm provider failure and issue one credit'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setConfirming(false)}>Cancel</button></div>}
+    {message&&<p role="status">{message}</p>}
+  </div>
+}
 
 type Ledger={page:number;selections:Selection[];events:{id:string;selection_id:string|null;type:string;outcome:string;created_at:string}[]}
 export default function ConnectionFeeReview(){

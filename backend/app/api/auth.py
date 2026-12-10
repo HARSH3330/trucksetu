@@ -129,8 +129,9 @@ async def signup(payload: SignupInput, request: Request, db: AsyncSession = Depe
         raise HTTPException(409, "An account already exists for this email")
     user = User(full_name=payload.full_name.strip(), email=email, mobile=payload.mobile, password_hash=get_password_hash(payload.password))
     user.roles.append(UserRole(role=role)); db.add(user); await db.flush()
-    from app.services.free_connections import record_referral
+    from app.services.free_connections import issue_signup_welcome_credit, record_referral
     await record_referral(db, user, payload.referral_code)
+    await issue_signup_welcome_credit(db, user)  # one free connection on first sign-up; usable once PAN is verified
     if payload.privacy_notice_version:
         db.add(AuditLog(actor_id=user.id, action="legal.privacy_acknowledged", entity_type="user", entity_id=user.id,
                         after={"version": payload.privacy_notice_version, "source": "registration"}))
@@ -224,8 +225,9 @@ async def google_sign_in(payload: GoogleSignInInput, request: Request, db: Async
         raise HTTPException(status.HTTP_409_CONFLICT, "This account was just created. Continue with Google again to sign in.") from exc
     db.add(AuditLog(actor_id=user.id, action="legal.privacy_acknowledged", entity_type="user", entity_id=user.id, after={"version": payload.privacy_notice_version, "source": "google_registration"}))
     db.add(AuditLog(actor_id=user.id, action="auth.google_signup", entity_type="user", entity_id=user.id, after={"google_subject": subject, "role": role}))
-    from app.services.free_connections import record_referral
+    from app.services.free_connections import issue_signup_welcome_credit, record_referral
     await record_referral(db, user, payload.referral_code)
+    await issue_signup_welcome_credit(db, user)  # one free connection on first sign-up; usable once PAN is verified
     return {"status": "signed_in", **await issue_session(user, request, db)}
 
 

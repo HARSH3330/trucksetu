@@ -10,7 +10,7 @@ from app.core.routing import AuthenticationFirstRoute
 from app.models import ConnectionFeeCredit
 from app.services.demand_marketplace import selection_for,selection_view,audit
 from app.services.connection_fee_rules import cancel_connection
-from app.services.free_connections import settled
+from app.services.free_connections import credit_use_status,settled
 from app.services.demand_schemas import ReasonInput,CancelInput
 
 router=APIRouter(prefix='/api/v1',tags=['connection fee policy'],route_class=AuthenticationFirstRoute)
@@ -26,10 +26,28 @@ def credit_view(item):
     return dict(id=str(item.id),kind=item.source_kind,status='expired' if expired else item.status,label='Platform connection fee waived',source_selection_id=str(item.source_selection_id) if item.source_selection_id else None,reserved_selection_id=str(item.reserved_selection_id) if item.reserved_selection_id else None,redeemed_selection_id=str(item.redeemed_selection_id) if item.redeemed_selection_id else None,expires_at=item.expires_at.isoformat() if item.expires_at else None,tax_treatment='confirmed',transferability='not_transferable')
 
 
+def usable_view(item,use):
+    """credit_view plus whether this customer may use it now (PAN verified, owner decision 2026-12-10)."""
+    view=credit_view(item)
+    return {**view,'usable':view['status']=='available' and bool(use['can_use_credits']),**use}
+
+
+async def my_credits(db,user):
+    use=await credit_use_status(db,user.id)
+    items=await db.scalars(select(ConnectionFeeCredit).where(ConnectionFeeCredit.customer_id==user.id).order_by(ConnectionFeeCredit.created_at))
+    return use,[usable_view(i,use) for i in items]
+
+
 @router.get('/connection-credits/mine')
 async def credits(db=Depends(get_db),user=Depends(customer)):
-    items=await db.scalars(select(ConnectionFeeCredit).where(ConnectionFeeCredit.customer_id==user.id).order_by(ConnectionFeeCredit.created_at))
-    return [credit_view(i) for i in items]
+    # Stays a list for existing clients; each item also carries can_use_credits / verification_required_reason / usable.
+    return (await my_credits(db,user))[1]
+
+
+@router.get('/connection-credits/summary')
+async def credits_summary(db=Depends(get_db),user=Depends(customer)):
+    use,items=await my_credits(db,user)
+    return {**use,'available_count':sum(1 for i in items if i['status']=='available'),'credits':items}
 
 
 @router.post('/demand-selections/{identity}/cancel')
@@ -68,6 +86,8 @@ async def apply_credit(identity:uuid.UUID,payload:ApplyCredit,db=Depends(get_db)
     await acquire_idempotency_lock(db,'connection-credit:'+str(user.id))
     credit=await db.scalar(select(ConnectionFeeCredit).where(ConnectionFeeCredit.id==payload.credit_id).with_for_update())
     if not credit or credit.customer_id!=user.id:raise HTTPException(404,'Credit not found')
+    use=await credit_use_status(db,user.id)
+    if not use['can_use_credits']:raise HTTPException(403,use['verification_required_reason'])
     if credit.source_selection_id==item.id or credit.status not in {'available','reserved'} or (credit.status=='reserved' and credit.reserved_selection_id!=item.id):
         raise HTTPException(409,'Credit is already reserved or redeemed')
     if credit.status=='available' and credit.expires_at is not None and credit.expires_at<=datetime.now(UTC):
