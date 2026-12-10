@@ -9,13 +9,15 @@ import {FORMATS} from '../lib/field-formats'
 type Mode='request-reset'|'reset'|'verify'|'mobile'
 /** The app reloads the signed-in account when this dialog closes, so nobody needs to sign in again. */
 export const emailVerifiedMessage=(signedIn:boolean)=>signedIn?'Email verified. Your account is updated; you can close this window.':'Email verified. Sign in to continue.'
-export default function AccountSecurity({close,initialEmail='',initialMode='request-reset',initialToken='',initialCode='',signedIn=false}:{close:()=>void;initialEmail?:string;initialMode?:Mode;initialToken?:string;initialCode?:string;signedIn?:boolean}){
+export default function AccountSecurity({close,initialEmail='',initialMode='request-reset',initialToken='',initialCode='',signedIn=false,verifiedEmail=null}:{close:()=>void;initialEmail?:string;initialMode?:Mode;initialToken?:string;initialCode?:string;signedIn?:boolean;verifiedEmail?:string|null}){
   const dialog=useDialog(close)
   const [mode,setMode]=useState<Mode>(initialMode)
   const [email,setEmail]=useState(initialEmail),[token,setToken]=useState(initialToken),[password,setPassword]=useState(''),[code,setCode]=useState(initialCode)
   const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('')
   const [mobile,setMobile]=useState('')
   const [phoneRevision,setPhoneRevision]=useState(0)
+  // The server deliberately answers the same way for every address, so a verified account would otherwise get no email and no explanation.
+  const alreadyVerified=mode==='verify'&&signedIn&&Boolean(verifiedEmail)&&email.trim().toLowerCase()===verifiedEmail?.toLowerCase()
   async function perform(path:string,body:object,success:string){
     setBusy(true);setError('');setMessage('')
     try{await publicFetch(path,{method:'POST',body:JSON.stringify(body)});setMessage(success);return true}
@@ -46,9 +48,10 @@ export default function AccountSecurity({close,initialEmail='',initialMode='requ
       {mode==='mobile'&&signedIn&&<><label>Mobile for trip OTP<input type="tel" required pattern="\+?[0-9]{10,15}" maxLength={16} aria-describedby="otp-mobile-format" value={mobile} onChange={event=>setMobile(event.target.value)}/><FormatHint id="otp-mobile-format" format={FORMATS.otpMobile} value={mobile}/></label><label>Current password<input type="password" autoComplete="current-password" required maxLength={72} value={password} onChange={event=>setPassword(event.target.value)}/></label></>}
       {mode==='mobile'&&!signedIn&&<p role="alert">Sign in before changing your trip contact.</p>}
       {mode==='reset'&&<><label>Password reset token<input type="password" name="token" autoComplete="off" required minLength={32} maxLength={128} value={token} onChange={event=>setToken(event.target.value)}/></label><label>New password<input aria-describedby="account-password-requirements" type="password" autoComplete="new-password" required minLength={10} maxLength={72} value={password} onChange={event=>setPassword(event.target.value)}/></label><small id="account-password-requirements">10–72 characters, including uppercase, lowercase and a number.</small></>}
-      {mode==='verify'&&<><button type="button" disabled={busy||!email} onClick={()=>void perform('/auth/verification/resend',{email},'If eligible and delivery is available, check your email for a new code. Delivery is not confirmed.')}>Request verification email</button><label>Email verification code<input inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} value={code} onChange={event=>setCode(event.target.value.replace(/\D/g,''))}/></label></>}
+      {alreadyVerified&&<p role="status">Your email {verifiedEmail} is already verified, so no code is needed. To verify a different address, type it above.</p>}
+      {mode==='verify'&&!alreadyVerified&&<><button type="button" disabled={busy||!email} onClick={()=>void perform('/auth/verification/resend',{email},'If eligible and delivery is available, check your email for a new code. Delivery is not confirmed.')}>Request verification email</button><label>Email verification code<input inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} value={code} onChange={event=>setCode(event.target.value.replace(/\D/g,''))}/></label></>}
       {error&&<div className="form-error" role="alert">{error}</div>}{message&&<p role="status">{message}</p>}
-      <button className="auth-submit" disabled={busy||(mode==='mobile'&&!signedIn)}>{busy?'Please wait…':mode==='mobile'?'Save trip contact':mode==='request-reset'?'Request recovery email':mode==='reset'?'Set new password':'Verify email code'}</button>
+      {!alreadyVerified&&<button className="auth-submit" disabled={busy||(mode==='mobile'&&!signedIn)}>{busy?'Please wait…':mode==='mobile'?'Save trip contact':mode==='request-reset'?'Request recovery email':mode==='reset'?'Set new password':'Verify email code'}</button>}
       {mode==='reset'&&<button type="button" disabled={busy} onClick={()=>switchMode('request-reset')}>Request another recovery email</button>}
     </form>
     {mode==='mobile'&&signedIn&&<PhoneVerification key={phoneRevision}/>}

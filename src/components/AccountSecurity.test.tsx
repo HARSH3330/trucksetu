@@ -45,3 +45,15 @@ it('requires current-password confirmation to change trip contact when signed in
 it('is a focusable modal dialog so keyboard users can reach and close it',()=>{
   expect(renderToStaticMarkup(<AccountSecurity close={()=>{}}/>)).toMatch(/<div(?=[^>]*role="dialog")(?=[^>]*tabindex="-1")[^>]*>/)
 })
+
+it('tells a signed-in person whose email is already verified that no code is needed, instead of silently sending nothing',()=>{
+  const html=renderToStaticMarkup(<AccountSecurity close={()=>{}} signedIn initialMode="verify" initialEmail="owner@example.test" verifiedEmail="owner@example.test"/>)
+  expect(html).toContain('Your email owner@example.test is already verified')
+  expect(html).not.toContain('Request verification email')
+  expect(html).not.toContain('Email verification code')
+})
+
+it('still offers a code for a different address typed in while signed in',()=>{
+  const html=renderToStaticMarkup(<AccountSecurity close={()=>{}} signedIn initialMode="verify" initialEmail="other@example.test" verifiedEmail="owner@example.test"/>)
+  expect(html).toContain('Request verification email')
+})
