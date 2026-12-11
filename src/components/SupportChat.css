@@ -1,0 +1,101 @@
+/* Support chat: Help launcher, user panel and the admin Support inbox. Brand: ink / teal / lime. */
+.support-launcher{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:60;display:inline-flex;align-items:center;gap:8px;min-height:48px;min-width:48px;padding:0 18px;border:2px solid var(--ink);border-radius:var(--radius,8px);background:var(--ink);color:#fff;font:inherit;font-weight:800;cursor:pointer;box-shadow:0 6px 18px rgba(16,47,44,.22)}
+.support-launcher svg{width:20px;height:20px;color:var(--lime)}
+.support-launcher:hover{background:#0b2421}
+.support-launcher:focus-visible{outline:3px solid var(--lime);outline-offset:3px}
+.support-launcher-badge{position:absolute;top:-8px;right:-8px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:var(--orange);color:#fff;border:2px solid #fff;font-size:12px;font-weight:800;line-height:18px;text-align:center;font-variant-numeric:tabular-nums}
+@media (max-width:800px){.support-launcher{bottom:calc(66px + 12px + env(safe-area-inset-bottom))}}
+
+.support-overlay{position:fixed;inset:0;z-index:200;display:flex;justify-content:flex-end;background:rgba(16,47,44,.35)}
+.support-panel{display:flex;flex-direction:column;width:min(440px,100%);height:100%;background:#fff;color:var(--ink);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(16,47,44,.18);outline:none}
+/* The site-wide `header` rule (72px, sticky) is for the page masthead; reset it for headers inside support UI. */
+.support-panel-head,.support-inbox-detail header{height:auto;position:static;z-index:auto}
+.support-panel-head{flex:none;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 16px 12px;border-bottom:1px solid var(--line)}
+.support-panel-head h2{margin:0 0 4px;font-size:20px}
+.support-hours{margin:0;color:var(--muted);font-size:14px}
+.support-offline{margin:8px 0 0;padding:8px 10px;border:1px solid #f5c08b;border-radius:var(--radius,8px);background:#fff7ed;font-size:14px}
+.support-icon-button{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;flex:none;border:1px solid var(--line);border-radius:var(--radius,8px);background:#fff;color:var(--ink);cursor:pointer}
+.support-safety{flex:none;display:flex;gap:8px;align-items:flex-start;margin:0;padding:10px 16px;background:#f1f8e1;border-bottom:1px solid var(--line);font-size:14px;font-weight:600}
+.support-safety svg{flex:none;width:18px;height:18px;color:var(--green)}
+.support-panel-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px}
+.support-section-title,.support-new h3{margin:0 0 10px;font-size:16px}
+.support-muted{color:var(--muted);font-size:14px}
+.support-empty{margin:0 0 16px;padding:14px;border:1px dashed var(--line);border-radius:var(--radius,8px);color:var(--muted)}
+.support-error-box{margin:8px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.support-error-box p,.support-error{margin:0;color:#9f1d1d;font-weight:600}
+.support-notice{padding:8px 10px;border-radius:var(--radius,8px);background:#ecfdf5}
+
+.support-thread-list,.support-inbox-list ul{list-style:none;margin:0 0 20px;padding:0;display:grid;gap:8px}
+.support-thread-item{display:grid;gap:4px;width:100%;min-height:44px;padding:10px 12px;text-align:left;font:inherit;color:inherit;background:#fff;border:1px solid var(--line);border-radius:var(--radius,8px);cursor:pointer}
+.support-thread-item:hover,.support-thread-item[aria-current="true"]{border-color:var(--green);background:#f3faf8}
+.support-thread-item.unread{border-left:4px solid var(--orange)}
+.support-thread-top,.support-thread-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.support-thread-item small,.support-thread-item time{color:var(--muted);font-size:13px}
+.support-preview{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.support-unread{font-style:normal;font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;background:#fff1e6;color:#9a3412}
+.support-status{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:#f6f8f7}
+.support-status.status-awaiting_user{background:#f1f8e1;border-color:#b7d86a}
+.support-status.status-open{background:#e9f5f3;border-color:#9cc9c2}
+
+.support-new,.support-compose{display:grid;gap:8px}
+.support-new label,.support-compose label{font-weight:700;font-size:14px}
+.support-new select,.support-new textarea,.support-compose textarea{width:100%;min-height:44px;padding:10px;font:inherit;border:1px solid #9fb3ae;border-radius:var(--radius,8px);background:#fff;color:var(--ink)}
+.support-new textarea,.support-compose textarea{resize:vertical}
+.support-topics{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;border:0}
+.support-topics legend{font-weight:700;font-size:14px;margin-bottom:6px}
+.support-topics label{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:var(--radius,8px);font-weight:600;cursor:pointer}
+.support-topics label.selected{border-color:var(--green);background:#e9f5f3}
+.support-topics input{accent-color:var(--green)}
+.support-topics label:focus-within{outline:3px solid var(--green);outline-offset:2px}
+.support-count{color:var(--muted);font-size:12px;justify-self:end}
+.support-primary,.support-secondary,.support-back{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 16px;font:inherit;font-weight:800;border-radius:var(--radius,8px);cursor:pointer}
+.support-primary{border:0;background:var(--green);color:#fff}
+.support-primary:disabled{opacity:.55;cursor:not-allowed}
+.support-primary svg{width:18px;height:18px}
+.support-secondary{border:1px solid var(--ink);background:#fff;color:var(--ink)}
+.support-back{border:0;background:none;color:var(--green);padding:0 4px;justify-content:flex-start}
+.support-back svg{width:18px}
+
+.support-thread-head{margin:8px 0 12px}
+.support-thread-head h3{margin:0 0 4px;font-size:18px}
+.support-thread-head small{color:var(--muted)}
+.support-messages{list-style:none;margin:0 0 16px;padding:0;display:flex;flex-direction:column;gap:10px}
+.support-msg{max-width:85%;padding:8px 12px;border-radius:var(--radius,8px);border:1px solid var(--line);background:#f6f8f7;align-self:flex-start}
+.support-msg p{margin:2px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.support-msg time{font-size:12px;color:var(--muted)}
+.support-msg-sender{font-size:12px;font-weight:800}
+.support-msg.mine{align-self:flex-end;background:#e9f5f3;border-color:#9cc9c2}
+.support-msg.support{border-left:4px solid var(--green)}
+.support-msg.notice{align-self:center;max-width:100%;background:#fffbea;border-style:dashed;font-size:14px}
+.support-closed{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:var(--radius,8px);background:#f6f8f7}
+.support-closed p{margin:0;font-weight:700}
+
+.support-inbox-title{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.support-inbox-title h2{margin:0}
+.support-inbox-title button{display:inline-flex;align-items:center;gap:6px;min-height:44px}
+.support-inbox-title svg{width:16px}
+/* Keep the inbox heading clear of the 72px sticky site header when jumped to. */
+#admin-support{scroll-margin-top:88px}
+.support-check,.admin-search .support-check{display:flex;align-items:center;gap:8px;min-height:44px;align-self:end;white-space:nowrap}
+/* Site-wide input sizing (full width, 44px tall) is for text fields; keep the checkbox a normal checkbox. */
+.support-check input{flex:none;width:20px;height:20px;min-height:0;margin:0;padding:0;accent-color:var(--green)}
+.support-inbox-grid{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,1.4fr);gap:16px;align-items:start}
+.support-inbox-list{max-height:560px;overflow:auto;overscroll-behavior:contain}
+.support-inbox-detail{border:1px solid var(--line);border-radius:var(--radius,8px);padding:14px;display:grid;gap:10px;min-width:0}
+.support-inbox-detail header{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center}
+.support-inbox-detail h3{margin:0;font-size:17px}
+.support-inbox-detail .support-messages{max-height:420px;overflow:auto}
+.support-context{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:0}
+.support-context div{padding:8px;border-radius:var(--radius,8px);background:#f6f8f7}
+.support-context dt{font-size:12px;color:var(--muted);font-weight:700}
+.support-context dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.support-close-form h4{margin:0}
+.support-close-form textarea{width:100%}
+
+@media (max-width:767px){
+  .support-overlay{background:#fff}
+  .support-panel{width:100%;border-left:0;box-shadow:none}
+  .support-inbox-grid{grid-template-columns:1fr}
+  .support-inbox-list{max-height:360px}
+}
+@media (prefers-reduced-motion:reduce){.support-launcher,.support-thread-item{transition:none}}

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Annotated, List
+from typing import Annotated, List, Literal
 from decimal import Decimal
 
 from pydantic import field_validator, model_validator
@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     # ── App ──────────────────────────────────────────────
     APP_NAME: str = "TransivoX"
     APP_VERSION: str = "1.0.0"
-    BUILD_SHA: str = "local"
+    BUILD_SHA: str = "unknown"
+    VERCEL_GIT_COMMIT_SHA: str = ""
     APP_ENV: str = "development"
     DEBUG: bool = True
     ALLOWED_ORIGINS: Annotated[List[str], NoDecode] = ["http://localhost:3000", "http://localhost:5173"]
@@ -45,6 +46,7 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    AUTH_COOKIE_SAMESITE: Literal['none','lax','strict'] = 'none'
     JWT_ISSUER: str = "transivox-api"
     JWT_AUDIENCE: str = "transivox-web"
 
@@ -57,8 +59,16 @@ class Settings(BaseSettings):
     AWS_SECRET_ACCESS_KEY: str = ""
     AWS_S3_BUCKET: str = ""
     AWS_REGION: str = "ap-south-1"
+    KYC_SCAN_PROVIDER: Literal['guardduty', 'clamav', 'disabled', 'test'] = 'guardduty'
+    KYC_SCAN_RESULTS_BUCKET: str = ""
+    KYC_SCAN_MAX_DEFINITION_AGE_HOURS: int = 48
+    CUSTOMER_KYC_REQUIRED_DOCUMENTS: str = ""
+    CUSTOMER_KYC_POLICY_VERSION: str = ""
+    CUSTOMER_KYC_CONSENT_TEXT: str = ""
+    CUSTOMER_KYC_TEST_SIMULATION: bool = False
 
     # ── Razorpay ──────────────────────────────────────────
+    ENABLE_RAZORPAY_SANDBOX: bool = False
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
@@ -77,6 +87,23 @@ class Settings(BaseSettings):
     SMTP_USERNAME: str = ""
     SMTP_PASSWORD: str = ""
     EMAIL_FROM: str = ""
+    EMAIL_REPLY_TO: str = ""
+    PUBLIC_FRONTEND_URL: str = ""
+    ACCOUNT_EMAIL_COOLDOWN_SECONDS: int = 60
+
+    @field_validator('PUBLIC_FRONTEND_URL')
+    @classmethod
+    def validate_public_frontend_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+        if not value:
+            return value
+        parsed = urlsplit(value)
+        local = parsed.hostname in {'localhost', '127.0.0.1', '::1'}
+        if (parsed.scheme not in {'http', 'https'} or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in {'', '/'} or (parsed.scheme != 'https' and not local)):
+            raise ValueError('PUBLIC_FRONTEND_URL must be an HTTPS origin (HTTP loopback is allowed locally)')
+        return value.rstrip('/')
 
     # ── AI ────────────────────────────────────────────────
     GEMINI_API_KEY: str = ""
@@ -106,6 +133,20 @@ class Settings(BaseSettings):
     TRUSTED_HOSTS: Annotated[List[str], NoDecode] = ["localhost", "127.0.0.1"]
 
     # ── Controlled pilot feature flags ────────────────────
+    # New commercial policies have no implicit production defaults.
+    ENABLE_CUSTOMER_DEMAND_MARKETPLACE: bool = True
+    ENABLE_LEGACY_PROVIDER_MARKETPLACE: bool = False
+    ENABLE_PROVIDER_FIRST_PUBLICATION: bool = False
+    DEMAND_MARKETPLACE_POLICY: str = ""
+    CONNECTION_FEE_POLICY: str = ""
+    ENABLE_REAL_CONNECTION_CHECKOUT: bool = False
+    ENABLE_TRANSPORT_PAYMENT_COLLECTION: bool = False
+    CONNECTION_FEE_AMOUNT: Decimal = Decimal("1000.00")
+    CONNECTION_FEE_TAX_RATE: Decimal = Decimal('0.20')
+    CONNECTION_FEE_TAX_CONFIRMED: bool = False
+    # Retained for compatibility with old local settings; checkout ignores it.
+    CONNECTION_FEE_WAIVER_TEST_TAX_AMOUNT: Decimal | None = None
+    CONNECTION_FEE_CURRENCY: str = "INR"
     ENABLE_SHARED_CAPACITY: bool = True
     ENABLE_IMMEDIATE_BOOKING: bool = True
     ENABLE_LIVE_GPS: bool = False
@@ -113,7 +154,19 @@ class Settings(BaseSettings):
     ENABLE_AUTOMATED_KYC: bool = False
     ENABLE_INTERSTATE: bool = False
     ENABLE_PROMOTIONS: bool = False
+    # One free connection when a customer's PAN is approved (owner decision 2026-11-22). Off until the owner turns it on.
+    ENABLE_WELCOME_CREDIT: bool = False
     ENABLE_HAZARDOUS_CARGO: bool = False
+    # Support chat ("Chat with TransivoX"). Ships dark: every support endpoint except /support/config returns 404 while off.
+    SUPPORT_CHAT_ENABLED: bool = False
+    # Team inbox that gets a generic "new support message" email (no message text). Empty = no email.
+    SUPPORT_ALERT_EMAIL: str = ""
+    # Email copies of key marketplace notifications (new bid, bid picked / not picked, payment lapsed, load cancelled).
+    # Sent only when SMTP is configured, and only to active users with a verified email who have not turned email off.
+    NOTIFICATION_EMAILS_ENABLED: bool = True
+    # Optional shared secret for POST /api/v1/internal/notification-emails/send (retry sweep, e.g. from a cron job).
+    # Empty = endpoint disabled (404). Retries still go out whenever a later request queues a new email.
+    NOTIFICATION_EMAIL_SWEEP_TOKEN: str = ""
     PILOT_ORIGIN_CITIES: Annotated[List[str], NoDecode] = ["Delhi"]
     PILOT_DESTINATION_CITIES: Annotated[List[str], NoDecode] = ["Delhi", "Gurugram", "Noida"]
 
@@ -127,6 +180,15 @@ class Settings(BaseSettings):
     # ── One-time admin bootstrap ──────────────────────────
     # Configure temporarily, create the first admin, then remove and redeploy.
     ADMIN_BOOTSTRAP_TOKEN: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def strip_on_off_values(cls, data: object) -> object:
+        # A tab or space pasted into a dashboard must not stop the API from starting.
+        if isinstance(data, dict):
+            flags = {name for name, field in cls.model_fields.items() if field.annotation in (bool, "bool")}
+            return {key: value.strip() if key in flags and isinstance(value, str) else value for key, value in data.items()}
+        return data
 
     @field_validator("ALLOWED_ORIGINS", mode="before")
     @classmethod
@@ -174,6 +236,8 @@ class Settings(BaseSettings):
         if self.APP_ENV == "production" and self.DEBUG:
             raise ValueError("DEBUG must be false in production")
         if self.APP_ENV == "production":
+            if self.PUBLIC_FRONTEND_URL and not self.PUBLIC_FRONTEND_URL.startswith("https://"):
+                raise ValueError("Production PUBLIC_FRONTEND_URL must use HTTPS")
             if not self.ALLOWED_ORIGINS or any(origin == "*" or not origin.startswith("https://") for origin in self.ALLOWED_ORIGINS):
                 raise ValueError("Production ALLOWED_ORIGINS must contain explicit HTTPS origins")
             if not self.TRUSTED_HOSTS or "*" in self.TRUSTED_HOSTS:
