@@ -30,7 +30,6 @@ class VehicleCategory(Base):
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
-        Index('uq_users_verified_mobile','mobile',unique=True,postgresql_where=text('mobile_verified')),
         CheckConstraint(r"NOT mobile_verified OR (mobile IS NOT NULL AND mobile ~ '^\+[1-9][0-9]{7,14}$')",name='ck_users_verified_mobile_canonical'),
     )
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -103,8 +102,18 @@ class TransportRequest(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    marketplace_mode: Mapped[str] = mapped_column(String(30), nullable=False, default='legacy', server_default='legacy')
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default='1')
+    available_route_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('available_routes.id'))
     public_id: Mapped[str] = mapped_column(String(30), unique=True, nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft")
+    pickup_location: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    destination_location: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Road distance from Google Routes for the revision in route_revision; null when not worked out (never guessed).
+    route_distance_km: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    route_duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    route_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    route_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     pickup_address: Mapped[str] = mapped_column(Text, nullable=False)
     pickup_city: Mapped[str] = mapped_column(String(100), nullable=False)
     destination_address: Mapped[str] = mapped_column(Text, nullable=False)
@@ -159,6 +168,7 @@ class CargoItem(Base):
     width_m: Mapped[Decimal | None] = mapped_column(Numeric(7, 3))
     height_m: Mapped[Decimal | None] = mapped_column(Numeric(7, 3))
     volume_m3: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
+    packaging_type: Mapped[str | None] = mapped_column(String(100))
     dimensions_are_per_package: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     fragile: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     perishable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -214,6 +224,8 @@ class KYCDocument(Base):
     application_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("kyc_applications.id", ondelete="CASCADE"), nullable=False)
     document_type: Mapped[str] = mapped_column(String(50), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(500), unique=True, nullable=False)
+    # NULL is an explicit legacy/unbound record, never approval evidence.
+    storage_version_id: Mapped[str | None] = mapped_column(String(255))
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -244,6 +256,9 @@ class Quote(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("transport_requests.id", ondelete="CASCADE"), nullable=False)
+    available_route_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('available_routes.id'))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    price_breakdown: Mapped[list | None] = mapped_column(JSON)
     provider_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("provider_profiles.id"), nullable=False)
     service_mode: Mapped[str] = mapped_column(String(30), nullable=False, default="FULL_VEHICLE")
     vehicle_category_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("vehicle_categories.id"), nullable=False)
@@ -272,6 +287,7 @@ class QuoteVersion(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     quote_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("quotes.id", ondelete="CASCADE"), nullable=False)
+    snapshot: Mapped[dict | None] = mapped_column(JSON)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     final_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     vehicles_offered: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -365,6 +381,7 @@ class Booking(Base):
     public_id: Mapped[str] = mapped_column(String(30), nullable=False, unique=True, index=True)
     request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("transport_requests.id"), nullable=False, index=True)
     customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    acceptance_key: Mapped[str | None] = mapped_column(String(100), unique=True)
     booking_mode: Mapped[str] = mapped_column(String(30), nullable=False, default="FULL_VEHICLE")
     schedule_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="SCHEDULED")
     capacity_reservation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("capacity_reservations.id"), unique=True)
@@ -523,7 +540,6 @@ class Commission(Base):
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     provider_payable: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending_delivery")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Invoice(Base):
@@ -659,6 +675,8 @@ class Dispute(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="open")
     priority: Mapped[str] = mapped_column(String(20), nullable=False, default="normal")
     resolution: Mapped[str | None] = mapped_column(Text)
+    # Booking status when the dispute was raised; resolving restores it (null for disputes raised before 20261120_33).
+    booking_status_before: Mapped[str | None] = mapped_column(String(30))
     resolved_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -714,7 +732,10 @@ class NotificationPreference(Base):
 
 class Notification(Base):
     __tablename__ = "notifications"
-    __table_args__ = (Index("ix_notifications_user_unread", "user_id", "read_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_notifications_user_unread", "user_id", "read_at", "created_at"),
+        Index("uq_notifications_dedupe_key", "dedupe_key", unique=True),
+    )
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -725,6 +746,9 @@ class Notification(Base):
     data: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Unique per business event + recipient (retries/replays create one row). Null for rows created before 20261208_35.
+    dedupe_key: Mapped[str | None] = mapped_column(String(200))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class NotificationDelivery(Base):
@@ -824,3 +848,192 @@ class AnalyticsEvent(Base):
     entity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     properties: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda:datetime.now(UTC))
+
+
+class DemandDraft(Base):
+    __tablename__ = 'demand_drafts'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('users.id'), nullable=False, index=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default='1')
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class DemandSelection(Base):
+    """Separate connection-fee ledger: never counted as a freight payment."""
+    __tablename__ = 'demand_selections'
+    __table_args__ = (
+        Index('uq_demand_active_selection', 'request_id', unique=True, postgresql_where=text("status IN ('pending','paid')")),
+        CheckConstraint('fee_amount > 0 AND (fee_tax IS NULL OR fee_tax >= 0)', name='ck_connection_fee_positive'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('transport_requests.id'), nullable=False, index=True)
+    quote_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('quotes.id'), nullable=False)
+    booking_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('bookings.id'), nullable=False, unique=True)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('users.id'), nullable=False)
+    vehicle_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('carrier_vehicles.id'), nullable=False, index=True)
+    driver_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('driver_profiles.id'))
+    contact_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    contact_user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('users.id'), nullable=False)
+    contact_phone_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    request_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    quote_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    quote_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    fee_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    fee_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    fee_tax: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default='pending', server_default='pending')
+    payment_status: Mapped[str] = mapped_column(String(30), nullable=False, default='pending', server_default='pending')
+    order_state: Mapped[str] = mapped_column(String(30), nullable=False, default='not_created', server_default='not_created')
+    contact_revealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    credit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('connection_fee_credits.id'))
+    gateway_order_id: Mapped[str | None] = mapped_column(String(100), unique=True)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(100), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConnectionFeeEvent(Base):
+    __tablename__ = 'connection_fee_events'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('demand_selections.id'), nullable=True, index=True)
+    gateway_event_id: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    outcome: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CustomerKYCApplication(Base):
+    __tablename__ = 'customer_kyc_applications'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('users.id'), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default='registered')
+    policy_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    required_documents: Mapped[list] = mapped_column(JSON, nullable=False)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decision_reason: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('users.id'))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CustomerKYCDocument(Base):
+    __tablename__ = 'customer_kyc_documents'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('customer_kyc_applications.id'), nullable=False, index=True)
+    document_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    storage_version_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default='uploaded')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConnectionFeeRefundRequest(Base):
+    __tablename__='connection_fee_refund_requests'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid,primary_key=True,default=uuid.uuid4)
+    selection_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('demand_selections.id'),nullable=False,unique=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14,2),nullable=False)
+    tax_amount: Mapped[Decimal | None] = mapped_column(Numeric(14,2))
+    currency: Mapped[str] = mapped_column(String(3),nullable=False)
+    status: Mapped[str] = mapped_column(String(30),nullable=False,default='requested')
+    reason: Mapped[str] = mapped_column(Text,nullable=False)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(100))
+    gateway_refund_id: Mapped[str | None] = mapped_column(String(100),unique=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100),unique=True)
+    request_payload: Mapped[dict | None] = mapped_column(JSON)
+    attempt_count: Mapped[int] = mapped_column(Integer,nullable=False,default=0,server_default='0')
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(60))
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class ConnectionFeeCredit(Base):
+    __tablename__='connection_fee_credits'
+    __table_args__=(
+        # One welcome credit per customer account; one referral credit per person per referral.
+        Index('uq_welcome_credit_per_customer','customer_id',unique=True,postgresql_where=text("source_kind = 'welcome'")),
+        Index('uq_referral_credit_per_person','source_referral_id','customer_id',unique=True,postgresql_where=text('source_referral_id IS NOT NULL')),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid,primary_key=True,default=uuid.uuid4)
+    customer_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False)
+    # provider_failure (admin-confirmed), welcome (PAN approved) or referral (owner decision 2026-11-22).
+    source_kind: Mapped[str] = mapped_column(String(30),nullable=False,default='provider_failure',server_default='provider_failure')
+    source_selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('demand_selections.id'),nullable=True,unique=True)
+    source_referral_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('referrals.id'),nullable=True)
+    issued_by: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('users.id'),nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),nullable=True)
+    reason: Mapped[str] = mapped_column(Text,nullable=False)
+    status: Mapped[str] = mapped_column(String(30),nullable=False,default='available')
+    reserved_selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('demand_selections.id'),unique=True)
+    redeemed_selection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid,ForeignKey('demand_selections.id'),unique=True)
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class ReferralCode(Base):
+    __tablename__='referral_codes'
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),primary_key=True)
+    code: Mapped[str] = mapped_column(String(16),nullable=False,unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class Referral(Base):
+    __tablename__='referrals'
+    id: Mapped[uuid.UUID] = mapped_column(Uuid,primary_key=True,default=uuid.uuid4)
+    referrer_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False,index=True)
+    referred_id: Mapped[uuid.UUID] = mapped_column(Uuid,ForeignKey('users.id'),nullable=False,unique=True)
+    code: Mapped[str] = mapped_column(String(16),nullable=False)
+    # pending -> rewarded | limit_reached
+    status: Mapped[str] = mapped_column(String(20),nullable=False,default='pending',server_default='pending')
+    rewarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now())
+
+
+class SupportThread(Base):
+    """A user's support conversation with the TransivoX team (design 2026-12-08). Kept for audit; never edited by users."""
+    __tablename__ = 'support_threads'
+    __table_args__ = (
+        Index('uq_support_threads_public_id', 'public_id', unique=True),
+        Index('ix_support_threads_user_status', 'user_id', 'status'),
+        Index('ix_support_threads_status_last_message', 'status', 'last_message_at'),
+        CheckConstraint("topic IN ('booking','payment','verification','account','other')", name='ck_support_threads_topic'),
+        CheckConstraint("status IN ('open','awaiting_user','resolved','closed')", name='ck_support_threads_status'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    public_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('users.id'), nullable=False)
+    topic: Mapped[str] = mapped_column(String(20), nullable=False)
+    booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('bookings.id'), nullable=True)
+    # open (waiting on TransivoX) -> awaiting_user (admin replied) -> resolved (user may reopen for 7 days) | closed (final)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default='open', server_default='open')
+    priority: Mapped[str] = mapped_column(String(20), nullable=False, default='normal', server_default='normal')
+    assigned_admin_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey('users.id'), nullable=True)
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    user_last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    admin_last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SupportMessage(Base):
+    __tablename__ = 'support_messages'
+    __table_args__ = (
+        Index('ix_support_messages_thread_created', 'thread_id', 'created_at'),
+        CheckConstraint("sender_role IN ('user','admin','system')", name='ck_support_messages_sender_role'),
+        CheckConstraint('char_length(body) BETWEEN 1 AND 2000', name='ck_support_messages_body_length'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey('support_threads.id', ondelete='CASCADE'), nullable=False)
+    # Null for system messages (support-hours notice).
+    sender_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    sender_role: Mapped[str] = mapped_column(String(10), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
