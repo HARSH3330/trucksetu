@@ -227,3 +227,45 @@ def test_free_connection_cannot_be_spent_before_pan_is_verified(wired, monkeypat
         asyncio.run(demands.checkout_order(wired.item.id, SimpleNamespace(), DB(), USER, Gateway()))
     assert caught.value.status_code == 403 and 'Verify your PAN' in caught.value.detail
     assert wired.item.payment_status == 'pending'
+
+
+# ── production refuses Razorpay test keys (2026-12-14: live site had rzp_test_ keys) ──
+
+def test_production_with_test_keys_turns_real_checkout_off(monkeypatch):
+    monkeypatch.setattr(settings, 'APP_ENV', 'production')
+    monkeypatch.setattr(settings, 'RAZORPAY_KEY_ID', 'rzp_test_FICTIONAL')
+    assert demands.live_payment_keys_ready() is False
+    monkeypatch.setattr(settings, 'RAZORPAY_KEY_ID', 'rzp_live_FICTIONAL')
+    assert demands.live_payment_keys_ready() is True
+
+
+def test_test_keys_are_fine_outside_production(monkeypatch):
+    monkeypatch.setattr(settings, 'APP_ENV', 'test')
+    monkeypatch.setattr(settings, 'RAZORPAY_KEY_ID', 'rzp_test_FICTIONAL')
+    assert demands.live_payment_keys_ready() is True
+
+
+def test_checkout_with_test_keys_in_production_is_refused_before_any_gateway_call(wired, monkeypatch):
+    monkeypatch.setattr(settings, 'APP_ENV', 'production')
+    monkeypatch.setattr(settings, 'RAZORPAY_KEY_ID', 'rzp_test_FICTIONAL')
+    gateway = Gateway()
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(demands.checkout_order(wired.item.id, SimpleNamespace(), DB(), USER, gateway))
+    assert caught.value.status_code == 503 and 'No money was taken' in caught.value.detail
+    assert gateway.created == [] and wired.item.order_state == 'not_created'
+
+
+def test_site_config_reports_checkout_off_with_test_keys_in_production(monkeypatch):
+    fee = SimpleNamespace(test_only=False, total=Decimal('9.00'), tax_amount=Decimal('1.37'),
+                          model_dump=lambda mode=None: {'amount': '9.00'})
+    monkeypatch.setattr(demands, 'read_policy', lambda kind='marketplace': fee if kind == 'fee' else SimpleNamespace(driver_assignment='x'))
+    monkeypatch.setattr(settings, 'ENABLE_CUSTOMER_DEMAND_MARKETPLACE', True)
+    monkeypatch.setattr(settings, 'ENABLE_REAL_CONNECTION_CHECKOUT', True)
+    monkeypatch.setattr(settings, 'CONNECTION_FEE_TAX_CONFIRMED', True)
+    monkeypatch.setattr(settings, 'APP_ENV', 'production')
+    monkeypatch.setattr(settings, 'RAZORPAY_KEY_ID', 'rzp_test_FICTIONAL')
+    config = asyncio.run(demands.marketplace_config())
+    assert config['checkout_available'] is False and config['real_checkout_available'] is False
+    monkeypatch.setattr(settings, 'RAZORPAY_KEY_ID', 'rzp_live_FICTIONAL')
+    config = asyncio.run(demands.marketplace_config())
+    assert config['checkout_available'] is True and config['real_checkout_available'] is True

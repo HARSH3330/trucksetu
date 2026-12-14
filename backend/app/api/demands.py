@@ -51,6 +51,11 @@ def get_connection_gateway():
     return RazorpayGateway()
 
 
+def live_payment_keys_ready() -> bool:
+    """Production takes real money only with Razorpay live keys; test keys would hand out contacts for fake payments."""
+    return settings.APP_ENV != 'production' or settings.ENABLE_RAZORPAY_SANDBOX or razorpay_key_mode() == 'live'
+
+
 def connection_receipt(identity: uuid.UUID) -> str:
     return 'connect-'+identity.hex[:24]
 
@@ -122,8 +127,8 @@ async def marketplace_config():
             'legacy_provider_operations':settings.ENABLE_LEGACY_PROVIDER_MARKETPLACE,
             'provider_first_publication_available':bool(settings.ENABLE_PROVIDER_FIRST_PUBLICATION and settings.ENABLE_SHARED_CAPACITY),
             'publication_available':bool(policy and settings.ENABLE_CUSTOMER_DEMAND_MARKETPLACE),
-            'checkout_available':bool(policy and fee and settings.ENABLE_CUSTOMER_DEMAND_MARKETPLACE and (fee.test_only or (settings.ENABLE_REAL_CONNECTION_CHECKOUT and settings.CONNECTION_FEE_TAX_CONFIRMED))),
-            'real_checkout_available':bool(policy and fee and not fee.test_only and settings.ENABLE_REAL_CONNECTION_CHECKOUT and settings.CONNECTION_FEE_TAX_CONFIRMED),
+            'checkout_available':bool(policy and fee and settings.ENABLE_CUSTOMER_DEMAND_MARKETPLACE and (fee.test_only or (settings.ENABLE_REAL_CONNECTION_CHECKOUT and settings.CONNECTION_FEE_TAX_CONFIRMED and live_payment_keys_ready()))),
+            'real_checkout_available':bool(policy and fee and not fee.test_only and settings.ENABLE_REAL_CONNECTION_CHECKOUT and settings.CONNECTION_FEE_TAX_CONFIRMED and live_payment_keys_ready()),
             'fee':dict(fee.model_dump(mode='json'),total=str(fee.total),tax_rate=str(settings.CONNECTION_FEE_TAX_RATE),tax_confirmed=settings.CONNECTION_FEE_TAX_CONFIRMED) if fee else {'amount':str(settings.CONNECTION_FEE_AMOUNT),'total':str(proposed['total']),'currency':settings.CONNECTION_FEE_CURRENCY,'basis':'booking','tax_treatment':'proposed_additional','tax_amount':str(proposed['tax']),'tax_rate':str(settings.CONNECTION_FEE_TAX_RATE),'tax_confirmed':settings.CONNECTION_FEE_TAX_CONFIRMED,'version':None},
             'driver_assignment':policy.driver_assignment if policy else None}
 
@@ -356,6 +361,8 @@ async def select_bid(identity: uuid.UUID,payload: SelectionInput,db=Depends(get_
 
 async def _select_bid(identity,payload,db,user,gateway,*,retried):
     policy,fee = require_policy(),require_policy('fee')
+    if not live_payment_keys_ready() and not fee.test_only:
+        raise HTTPException(503,'Payments are temporarily unavailable, so bids can\'t be picked right now. Please try again later.')
     await require_terms(db,user.id)
     item = await demand_for(db,identity,lock=True)
     owner(item,user)
@@ -457,6 +464,9 @@ async def checkout_order(identity: uuid.UUID,request: Request,db=Depends(get_db)
         raise HTTPException(503,'Sandbox checkout requires an isolated simulated gateway')
     if not fee_policy.test_only and (not settings.ENABLE_REAL_CONNECTION_CHECKOUT or not settings.CONNECTION_FEE_TAX_CONFIRMED):
         raise HTTPException(503,'Real connection checkout remains disabled pending commercial policy approval')
+    if not live_payment_keys_ready() and not fee_policy.test_only:
+        logger.warning('Real checkout refused: production is configured with Razorpay %s keys',razorpay_key_mode())
+        raise HTTPException(503,'Payments are temporarily unavailable. No money was taken. Please try again later.')
     await enforce_rate_limit(request,'connection-checkout',10,60,str(user.id))
     item,demand = await selection_for(db,identity)
     owner(demand,user)
@@ -547,6 +557,7 @@ async def payment_gateway_health(user=Depends(require_roles('admin','superadmin'
     result = {'key_mode':razorpay_key_mode(),'key_secret_set':bool(settings.RAZORPAY_KEY_SECRET),
               'webhook_secret_set':bool(settings.RAZORPAY_WEBHOOK_SECRET),'webhook_path':'/api/v1/connection-fees/webhook',
               'real_checkout_enabled':bool(settings.ENABLE_REAL_CONNECTION_CHECKOUT and settings.CONNECTION_FEE_TAX_CONFIRMED),
+              'live_keys_ready':live_payment_keys_ready(),
               'fee_total':str(fee.total) if fee else None,'fee_version':fee.version if fee else None}
     try:
         result.update(await gateway.health())
