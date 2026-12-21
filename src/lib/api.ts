@@ -232,6 +232,7 @@ export type ProviderProfile = {
 export type VehicleCategory = {
   id: string; name: string; body_type: string;
   min_capacity_tonnes: string; max_capacity_tonnes: string;
+  internal_length_m?: string | null; internal_width_m?: string | null; internal_height_m?: string | null;
 }
 
 export type AvailableRoute = {
