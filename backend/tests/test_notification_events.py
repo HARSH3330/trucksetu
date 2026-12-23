@@ -284,7 +284,7 @@ def test_edit_tells_only_owners_whose_bids_were_active_before_expiring_them(monk
                                     'flexible_schedule', 'earliest_pickup_at', 'latest_pickup_at', 'delivery_deadline_at', 'budget_amount', 'special_instructions']}
     fields.update(pickup_city='Delhi', destination_city='Agra')
     payload = SimpleNamespace(expected_revision=1, cargo=SimpleNamespace(category='Furniture', description='Cartons', model_dump=lambda: {}),
-                              stops=[], pickup_location=None, destination_location=None, **fields)
+                              stops=[], pickup_location=None, destination_location=None, share_instructions=False, **fields)
     bidders = [uuid.uuid4(), uuid.uuid4()]
     db = FakeDB(scalars=[bidders])
     asyncio.run(demands.edit_demand(load.id, payload, db=db, user=SimpleNamespace(id=load.customer_id)))

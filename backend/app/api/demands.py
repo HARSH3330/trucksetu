@@ -177,6 +177,7 @@ async def publish_demand(payload: DemandInput, db=Depends(get_db), user=Depends(
     result = await create_request(payload.model_copy(update={'publish':True}), db, user)
     item = await db.get(TransportRequest, result.id, options=[selectinload(TransportRequest.cargo), selectinload(TransportRequest.stops)])
     item.marketplace_mode = 'customer_demand'
+    item.instructions_shared = payload.share_instructions
     item.pickup_location = payload.pickup_location.model_dump() if payload.pickup_location else None
     item.destination_location = payload.destination_location.model_dump() if payload.destination_location else None
     if draft:
@@ -253,6 +254,7 @@ async def edit_demand(identity: uuid.UUID, payload: DemandInput, db=Depends(get_
         setattr(item,key,getattr(payload,key))
     for key,value in payload.cargo.model_dump().items():
         setattr(item.cargo,key,value)
+    item.instructions_shared = payload.share_instructions
     item.pickup_location = payload.pickup_location.model_dump() if payload.pickup_location else None
     item.destination_location = payload.destination_location.model_dump() if payload.destination_location else None
     # Replace stops in two steps so the unique (request, position) index never sees old and new rows together.

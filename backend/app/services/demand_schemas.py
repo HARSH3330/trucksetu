@@ -37,6 +37,8 @@ class DemandInput(TransportRequestCreate):
     destination_location: DemandLocation | None = None
     schedule_mode: Literal['SCHEDULED']
     reviewed: bool
+    # Sent by the form that tells customers their notes are shown; older clients stay private.
+    share_instructions: bool = False
     expected_draft_version: int | None = Field(default=None, ge=1)
     draft_id: uuid.UUID | None = None
     expected_revision: int | None = Field(default=None, ge=1)

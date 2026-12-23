@@ -1,7 +1,7 @@
 """Owner decision 2026-11-20: verified truck owners see the exact pickup/drop address and pin before bidding.
 
-Unverified truck owners still see cities only. Contact names, stop instructions and special
-instructions stay with the customer; phone numbers typed into an address are removed.
+Unverified truck owners still see cities only. Contact names and stop instructions stay
+with the customer, as do special instructions unless shared (owner decision 2026-12-23); phone numbers typed into an address are removed.
 """
 import uuid
 
@@ -51,13 +51,20 @@ def test_verified_truck_owners_see_exact_pickup_and_drop_before_bidding(monkeypa
                     assert view['stops'] == [{'address': 'PRIVATE stop lane 7, Ghaziabad', 'activity': 'pickup'}]
                     assert 'special_instructions' not in view
                     assert 'Ramesh' not in str(view) and 'Suresh' not in str(view) and 'back gate' not in str(view)
+                # Once the customer republishes through the form that shares notes, verified truck owners read them.
+                shared = await client.put(f'/api/v1/demands/{demand}', headers=customer, json={**body, 'expected_revision': row['revision'], 'share_instructions': True})
+                assert shared.status_code == 200, shared.text
+                bid = {**bid, 'expected_request_revision': shared.json()['revision']}
+                detail = (await client.get(f'/api/v1/demands/{demand}', headers=verified)).json()
+                assert detail['special_instructions'] == 'Ask for Ramesh at the gate'
+                assert 'Suresh' not in str(detail) and 'back gate' not in str(detail)
                 # Truck owners still under review see cities only.
                 hidden = await client.get('/api/v1/demands', headers=unverified)
                 assert hidden.status_code == 200, hidden.text
                 hidden_row = next(item for item in hidden.json() if item['id'] == demand)
                 hidden_detail = (await client.get(f'/api/v1/demands/{demand}', headers=unverified)).json()
                 for view in (hidden_row, hidden_detail):
-                    assert 'pickup_address' not in view and 'pickup_location' not in view and 'stops' not in view
+                    assert 'pickup_address' not in view and 'pickup_location' not in view and 'stops' not in view and 'special_instructions' not in view
                     assert 'PRIVATE' not in str(view)
                 # Admins see the full requirement, as the customer does.
                 admin_view = (await client.get(f'/api/v1/demands/{demand}', headers=admin)).json()

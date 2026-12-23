@@ -237,3 +237,13 @@ Migration renumbered: another session committed `20261120_32_load_road_distance`
 Verification: new `test_demand_location_sharing_database` seen failing on the old code, passing now; demand, stops, locations, milestone, connection-fee and admin integration files 36/36 after updating three tests that asserted the old privacy rule; backend unit 488 passed, 1 known failure (`test_settlement_snapshots`); frontend 49 files / 199 tests and build pass; ruff clean. Browser (local production build + local API): a verified test truck owner saw the exact addresses, both pin links (correct coordinates, new tab) and the stop address, not the stop contact name or instructions; no sideways scroll at 375px. Not verified: hosted CI, production.
 
 Owner decision (20 Nov 2026): demands posted before this change also show their exact addresses to verified truck owners; no cut-off by posting date. Customers are not asked to tick a separate consent for address sharing; the privacy notice and form text disclose it. Legal review of the privacy wording is still needed before public launch.
+
+## Goods description and notes for truck owners — 23 December 2026 IST
+
+**Owner decision (23 Dec 2026):** verified truck owners read the customer's "Other requirements" (`special_instructions`) before bidding. This supersedes the 20 November table for that field only; stop contact names and stop instructions stay hidden.
+
+- `transport_requests.instructions_shared` (migration `20261223_37`, additive, default false) is set only when the form sends `share_instructions: true`. Existing requirements and older clients stay private until the customer republishes through the form, whose review step shows the notes.
+- Truck owners still under review do not see the notes. Contact details typed into them are removed.
+- The goods description is now a labelled block on load cards and in the bid form.
+- Privacy notice bumped to `privacy-v6-20261223`; legal review of the wording is still needed.
+- Release order: migration `20261223_37` first, then API, then website.
