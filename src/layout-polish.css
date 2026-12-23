@@ -1,0 +1,176 @@
+/* Alignment, width and spacing rules shared by every screen.
+   Loaded after production-ui.css; ":root" outranks the lazily loaded component styles. */
+
+/* Buttons and fields that no component styles would otherwise show raw browser controls. Zero specificity: any component rule wins. */
+:where(.panel,.admin-page,.fleet-list) :where(button:not([class]),button.secondary),:where(.page>button:not([class]),.public-information section>button:not([class])){border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);padding:10px 16px;font-weight:700}
+:where(.panel,.admin-page) :where(button:disabled){opacity:.55}
+:where(.panel,.admin-page) :where(input:not([type=checkbox],[type=radio]),select,textarea){width:100%;border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:#fff;color:var(--ink)}
+
+/* Header: keep the signed-in menu inside the page width; fold it before it can touch the logo. */
+:root .nav{gap:16px}
+:root .nav nav{gap:0}
+:root .header-actions{gap:8px;flex:none}
+:root .logo{flex:none}
+@media(min-width:1001px) and (max-width:1200px){
+  :root .nav nav{display:none;position:absolute;top:72px;left:0;right:0;background:#fff;padding:10px;border-bottom:1px solid var(--line)}
+  :root .nav nav.open{display:grid}
+  :root .menu{display:grid}
+}
+
+/* Panels use the page width instead of stopping half way. */
+:root :is(.provider-kyc-live,.preference-panel,.free-trips,.demand-form,.driver-form,.kyc-create){max-width:none}
+:root .public-information{max-width:1180px}
+:root .public-information :is(p,li){max-width:100ch}
+:root .page>:is(.panel,details.panel){margin-bottom:18px}
+:root .panel>h2:first-child{margin-top:0;font-size:20px}
+:root .panel>summary{cursor:pointer;font-weight:700;min-height:44px;display:list-item;align-content:center}
+
+/* Forms: several columns when there is room, one on phones; actions sized to their label. */
+:root .panel>.fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));align-items:end;gap:16px;padding:16px 0}
+:root .panel>.fields>:is(p,button){grid-column:1/-1;margin:0}
+:root .panel>.fields>label:has(>input[type=checkbox]){grid-column:1/-1;display:flex;align-items:center;gap:10px;min-height:44px}
+:root .fields input[type=checkbox]{width:20px;height:20px;min-height:20px;margin:0;padding:0;flex:none;accent-color:var(--green)}
+:root .panel>.fields>button{background:var(--lime);border-color:var(--lime)}
+:root .driver-form{grid-template-columns:repeat(3,minmax(0,1fr))}
+:root .driver-form>:is(h3,p,button){grid-column:1/-1}
+:root :is(.fleet-form,.driver-form,.capacity-search,.pricing-form) label{font-size:13px}
+:root :is(.fleet-form,.pricing-form) label>small{display:block;font-size:12px;font-weight:500;margin-top:4px}
+:root .fleet-form{align-items:start}
+:root .fleet-form>:is(h3,p,button){grid-column:1/-1}
+@media(min-width:801px){
+  :root :is(.fleet-form>button,.driver-form>button,.panel>.fields>button,.kyc-upload button,.kyc-submit,.kyc-scan-retry,.kyc-create button){justify-self:start;width:auto;min-width:220px}
+}
+@media(max-width:800px){:root :is(.fleet-form,.driver-form){grid-template-columns:minmax(0,1fr)}}
+:root .kyc-submit{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+/* Label icons sit beside the words, not on a line of their own. */
+:root :is(.assignment-box,.status-box,.pricing-numbers) label,:root .pricing-form>label{display:block;font-size:13px}
+:root :is(.assignment-box,.status-box,.pricing-numbers) label>svg,:root .pricing-form>label>svg{width:16px;height:16px;display:inline-block;vertical-align:-3px;margin-right:4px}
+:root :is(.assignment-box,.status-box,.pricing-numbers) label>:is(input,select),:root .pricing-form>label>input{display:block;width:100%;margin-top:6px}
+
+/* Fleet: only the truck card itself has the icon column. */
+:root .fleet-list>article>:is(.doc-progress,button){grid-column:2/-1;justify-self:start;margin:0}
+:root .fleet-list>article>details{grid-column:2/-1;min-width:0}
+:root .fleet-list>article>form{grid-column:1/-1}
+:root .fleet-list .document-list article:hover{box-shadow:none;transform:none}
+:root .fleet-list details .panel{margin-top:10px}
+:root .fleet-list summary{font-size:13px;font-weight:600;min-height:44px;align-content:center}
+:root .fleet-list summary svg{width:16px;height:16px;vertical-align:-3px}
+:root :is(.fleet-list,.fleet-drivers) :is(small,em,.fleet-state){font-size:12px}
+:root .vehicle-review-list>article>details{margin-top:14px}
+:root .vehicle-review-list summary{cursor:pointer;font-weight:700;min-height:44px;align-content:center}
+@media(max-width:800px){:root .fleet-list>article>details{grid-column:1/-1}}
+
+/* Booking chat */
+:root .live-messenger{grid-template-columns:280px minmax(0,1fr)}
+:root .live-messenger section{min-width:0}
+:root .live-messenger .message-compose{grid-template-columns:minmax(0,1fr) 44px;align-items:center;padding:12px 0 0}
+:root .live-messenger .message-compose button{width:44px;height:44px;padding:0}
+:root .bubble p{font-size:14px}
+:root .bubble small{font-size:12px}
+
+/* Notifications */
+:root .notification-list>article{display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:14px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px}
+:root .notification-list>article.unread{border-left:3px solid var(--orange)}
+:root .notification-list>article>span{width:40px;height:40px;border-radius:8px;display:grid;place-items:center;background:#e9f4ef;color:var(--green)}
+:root .notification-list>article>span svg{width:18px}
+:root .notification-list>article p{margin:4px 0}
+:root .notification-actions{display:flex;flex-wrap:wrap;gap:8px}
+:root .quiet-hours{flex-wrap:wrap}
+@media(max-width:640px){
+  :root .live-messenger{grid-template-columns:minmax(0,1fr)}
+  :root .notification-list>article{align-items:start}
+  :root .notification-actions{grid-column:2/-1}
+  :root .quiet-hours>span{flex:1 1 calc(100% - 40px)}
+  :root .quiet-hours input{flex:1 1 110px}
+}
+@media(max-width:800px){:root .live-messenger{grid-template-columns:minmax(0,1fr)}}
+
+/* Bookings: pickup above delivery, so long addresses are never split into slivers. */
+:root .list-grid:has(>.booking){grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr))}
+:root .booking-head,:root .booking-head>span{flex-wrap:wrap}
+:root .booking-route{display:grid;gap:10px;margin:20px 0;font-size:14px}
+:root .booking-route>div{display:none}
+:root .booking-route span{align-items:flex-start;overflow-wrap:anywhere}
+:root .booking-route i{flex:none;margin-top:5px}
+:root .trip-detail-grid{margin-top:16px}
+:root .trip-detail-grid small{font-size:12px;font-weight:600}
+:root .trip-detail-grid b{overflow-wrap:anywhere}
+:root .trip-detail-grid b:first-letter{text-transform:uppercase}
+@media(max-width:640px){:root .booking .trip-detail-grid>span{display:flex;justify-content:space-between;gap:12px;align-items:center}:root .booking .trip-detail-grid b{margin:0;text-align:right}}
+:root .trip-head>span{flex:none}
+:root .trip-head small{overflow-wrap:anywhere}
+:root .trip-head small svg{width:14px;height:14px;vertical-align:-2px}
+:root .trip-head>strong{flex:none;max-width:45%}
+
+/* Admin */
+:root .attention-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
+:root .admin-stats{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:0}
+:root .admin-stats .stat{grid-template-columns:38px minmax(0,1fr);column-gap:14px;align-content:center}
+:root .admin-stats .stat>:is(small,strong,em){text-align:left;font-size:12px;overflow-wrap:anywhere}
+:root .admin-stats .stat>strong{font-size:22px}
+@media(max-width:1000px){:root .admin-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+:root .kyc-summary{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+:root .kyc-summary span:nth-child(2){border-right:1px solid #34504d}
+@media(max-width:640px){:root .kyc-summary span{padding:14px 12px}:root .admin-stats .stat{column-gap:10px}}
+:root .customer-review-form>label:has(textarea){grid-column:1/-1}
+:root .customer-review-form .demand-note{margin:0}
+:root .customer-review .document-list select{max-width:240px}
+:root .kyc-queue :is(small,em),:root .kyc-review .panel-head p,:root .document-list button{font-size:12px}
+:root [aria-label="Manual refund records"]>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+:root .page>.ledger-grid{margin-top:18px}
+
+/* Status text and icons stay readable and keep their size. */
+:root :is(.review-warning,.previous-review,.match-note,.trip-security,.payment-safety,.advisory-note,.kyc-risk)>svg{flex:none}
+:root :is(.trip-head>strong,.invoice-head>strong,.vehicle-review-head>strong,.document-dates em,.match-note small,.quiet-hours small,.privacy-banner,.stat em,.communication-tabs b,.notification-unread-tag,.estimate-label,.rules-summary span,.kicker,.admin-badge){font-size:12px}
+:root .funnel-chart :is(b,small){font-size:12px}
+
+/* Marketplace: headings keep clear of what is above them. */
+:root .demand-page :is(form,section,button,ul,.demand-drafts)+h2{margin-top:32px}
+:root .demand-pins .demand-pin-line{margin:0}
+:root .free-connections-more{justify-self:start}
+:root .customer-verification>ul{list-style:none;padding:0;margin:16px 0}
+:root .customer-verification>ul>li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-block:1px solid var(--line);margin:0 0 -1px}
+:root .customer-verification>ul>li>button{margin-left:auto}
+@media(max-width:800px){:root .nav{gap:8px}:root .header-actions{gap:4px}:root .nav .logo{gap:8px}}
+
+/* Same left edge for the logo, page titles and marketplace pages. */
+:root .logo{padding-left:0}
+:root .demand-page{max-width:1180px}
+:root .demand-page .demand-check{align-items:center}
+:root .demand-page .demand-check input{margin:0}
+:root :is(.demand-filters,.free-connections){margin-bottom:32px}
+/* Edit truck: Save and Cancel side by side, only Save highlighted. */
+:root .fleet-list .fleet-form>button{grid-column:auto}
+:root .fleet-list .fleet-form>button[type=button]{background:#fff;border:1px solid var(--line)}
+:root .notification-unread-tag{margin-right:6px}
+@media(min-width:801px){:root .kyc-filter select{width:auto;min-width:200px}}
+@media(max-width:640px){
+  :root .trip-head{flex-wrap:wrap}
+  :root .trip-head>div{flex:1 1 calc(100% - 60px)}
+  :root .trip-head>strong{margin-left:53px;max-width:none}
+}
+:root :is(.customer-hero,.customer-verify){max-width:1180px}
+:root .customer-fee{max-width:1132px}
+/* Tablets: review queue above the document list, file actions below the file name. */
+@media(min-width:801px) and (max-width:1100px){
+  :root .kyc-admin-grid{grid-template-columns:minmax(0,1fr)}
+  :root .document-list .vehicle-paper{grid-template-columns:minmax(0,1fr)}
+  :root .vehicle-paper .paper-actions{justify-content:flex-start}
+}
+/* No side form (admin, or nothing left to invoice or pay): the list takes the full width. */
+:root :is(.invoice-grid>.invoice-list,.ledger-grid>.ledger-list):only-child{grid-column:1/-1}
+/* "Unavailable" messages: gap before Retry. */
+:where(.page,.panel,.empty-state) :where(b,strong,h2,h3)+:where(button:not([class])){margin-left:12px}
+:root .page>:where(b,strong)+button{margin-left:12px}
+/* Truck papers have no icon cell: name takes the width, buttons follow and wrap below it. */
+:root .document-list article:not(.vehicle-paper,.deletable):has(>div:first-child){display:flex;flex-wrap:wrap}
+:root .document-list article:not(.vehicle-paper,.deletable)>div:first-child{flex:1 1 320px}
+:root .document-list article:not(.vehicle-paper,.deletable)>div:first-child~button{flex:none;min-height:44px;padding:8px 14px}
+:root .admin-stats .stat>strong{overflow-wrap:normal;white-space:nowrap}
+:root section[aria-label="Connection-fee review"] .fleet-tabs{align-items:center}
+:root section[aria-label="Connection-fee review"]>h3{margin-top:20px}
+@media(max-width:800px){
+  :root .document-list article:not(.vehicle-paper,.deletable)>div:first-child{flex-basis:100%}
+  :root .document-list article:not(.vehicle-paper,.deletable)>div:not(:first-child)~button{grid-column:2/-1;justify-self:start;min-height:44px;padding:8px 14px}
+}
+@media(max-width:640px){:root .admin-stats .stat>strong{font-size:19px}}

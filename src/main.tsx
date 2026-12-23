@@ -33,6 +33,7 @@ import {PasswordChecklist,PhoneField,ROLE_CHOICES} from './components/SignupHelp
 import {PRIVACY_VERSION} from './lib/privacy-notice';
 import {useDialog} from './lib/useDialog';
 import './production-ui.css';
+import './layout-polish.css';
 import {useHashView,type View} from './lib/routes';
 import {badgeText,bellLabel,useUnreadNotifications} from './lib/useUnreadNotifications';
 import {PublicFaq,PublicFooter,PublicSupport,PublicPolicy} from './components/PublicInformation';
