@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react'
 import {BadgeCheck,FileText} from 'lucide-react'
 import {ApiError,apiFetch,type CurrentUser} from '../lib/api'
 import LiveKYC from './LiveKYC'
+import DeleteDocument from './DeleteDocument'
 import './DemandMarketplace.css'
 
 type Doc={id:string;type:string;status:string}
@@ -88,9 +89,10 @@ export function CustomerVerification({admin=false}:{admin?:boolean}){
      {!queue.length&&<div className="empty-state">No customer applications in this queue.</div>}</aside>
     {active?<div className="kyc-review customer-review-panel">
      <div className="panel-head"><div><span className="badge">{active.status.replaceAll('_',' ')}</span><h3>{applicationTitle(active)}</h3>{active.account_email&&<p>{active.account_email}</p>}{active.decision_reason&&<p>Review reason: {active.decision_reason}</p>}</div></div>
-     <div className="document-list">{active.documents.map(d=><article key={d.id}><span><FileText/></span><div><b>{label(d.type)}</b><small>{d.status}</small></div>
+     <div className="document-list">{active.documents.map(d=><article className="deletable" key={d.id}><span><FileText/></span><div><b>{label(d.type)}</b><small>{d.status}</small></div>
       <button type="button" disabled={busy} onClick={()=>void open(d.id)}>Open {label(d.type)} securely</button>
       {active.status==='under_review'&&d.status!=='rejected'&&<select aria-label={`Decision for ${label(d.type)}`} value={decisions[d.id]||''} onChange={e=>setDecisions({...decisions,[d.id]:e.target.value})}><option value="">Review document first</option><option value="accepted">Accept</option><option value="rejected">Reject</option></select>}
+      <DeleteDocument label={label(d.type)} path={`/customer-kyc/admin/documents/${d.id}/remove`} disabled={busy} warning="The customer cannot post new loads until they upload a new file and you approve it. They will see your reason." onDeleted={async()=>{setItem(null);setDecisions({});await load();setMessage(`${label(d.type)} deleted.`)}}/>
      </article>)}</div>
      {['under_review','verified'].includes(active.status)&&<div className="customer-review-form">
       <label>Customer review decision<select value={decision} onChange={e=>setDecision(e.target.value)}>{active.status==='under_review'?<><option value="verified">Verify</option><option value="resubmit_required">Request resubmission</option><option value="rejected">Reject</option></>:<option value="suspended">Suspend</option>}</select></label>

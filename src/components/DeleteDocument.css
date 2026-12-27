@@ -1,0 +1,14 @@
+/* Admin document rows: name first, actions wrap below it, the delete form takes the full row. */
+:root .document-list article.deletable{display:flex;flex-wrap:wrap;gap:10px}
+.document-list article.deletable>span{flex:none}
+.document-list article.deletable>div:not(.delete-document-form){flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+:root .document-list article.deletable>select{margin-left:0}
+:root .document-list article.deletable button{min-height:44px;padding:8px 12px;margin:0}
+.document-list .delete-document{display:inline-flex;align-items:center;gap:6px;color:#b03a3a}
+.document-list .delete-document-form{flex:1 0 100%;gap:10px;padding:14px 16px;border:1px solid #e3a3a3;border-radius:8px;background:#fff6f6}
+.delete-document-form p{margin:0;font-size:14px}.delete-document-form [role=alert]{color:#b03a3a}
+.delete-document-form label{display:grid;gap:6px;margin:0;font-size:13px;font-weight:700}
+:root .delete-document-form textarea{width:100%;min-height:76px;border:1px solid var(--line);border-radius:8px;padding:10px}
+.document-list .delete-document-form>div{display:flex;flex-wrap:wrap;gap:8px}
+:root .document-list .delete-document-form .danger{background:#b03a3a;border-color:#b03a3a;color:#fff}
+.delete-document-form button:disabled{opacity:.5}

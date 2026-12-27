@@ -34,6 +34,9 @@ ALLOWED_BY_TYPE = {
     "company": DOCUMENT_TYPES,
 }
 
+# "removed" files keep their row, private object and audit trail but leave every list, download and review.
+INACTIVE = {"rejected", "removed"}
+
 
 class ApplicationInput(BaseModel):
     legal_name: str = Field(min_length=2, max_length=160)
@@ -62,6 +65,10 @@ class ReviewInput(BaseModel):
     document_decisions: dict[str, Literal["accepted", "rejected"]] = Field(default_factory=dict)
 
 
+class RemoveDocumentInput(BaseModel):
+    reason: str = Field(min_length=10, max_length=2000)
+
+
 async def require_bound_clean_scan(storage: PrivateDocumentStorage, document: KYCDocument) -> None:
     if not document.storage_version_id or document.storage_version_id == "null":
         raise HTTPException(409, "This older document needs to be uploaded again.")
@@ -85,7 +92,7 @@ def view(item: KYCApplication, provider: ProviderProfile | None = None) -> dict[
             "legal_name": item.legal_name, "submitted_at": item.submitted_at,
             "decision_reason": item.decision_reason,
             "documents": [{"id": str(d.id), "type": d.document_type, "filename": d.original_filename,
-                           "status": d.status, "expires_on": d.expires_on} for d in item.documents]}
+                           "status": d.status, "expires_on": d.expires_on} for d in item.documents if d.status != "removed"]}
 
 
 @router.post("/applications", status_code=status.HTTP_201_CREATED)
@@ -149,7 +156,7 @@ async def complete_upload(payload: CompleteUpload, user: Annotated[User, Depends
     size = int(metadata.get("ContentLength", 0)); content_type = str(metadata.get("ContentType", payload.content_type))
     if detected_type is None or content_type != detected_type or payload.content_type != detected_type: raise HTTPException(422, "This file doesn't match its type. Upload a PDF, JPG or PNG file.")
     if size <= 0 or size > 10 * 1024 * 1024: raise HTTPException(422, "The file must be smaller than 10 MB.")
-    existing = await db.scalar(select(KYCDocument.id).where(KYCDocument.application_id == item.id, KYCDocument.document_type == payload.document_type, KYCDocument.status != "rejected"))
+    existing = await db.scalar(select(KYCDocument.id).where(KYCDocument.application_id == item.id, KYCDocument.document_type == payload.document_type, KYCDocument.status.not_in(INACTIVE)))
     if existing: raise HTTPException(409, "You have already uploaded this document. Remove the old one before uploading a new one.")
     document = KYCDocument(application_id=item.id, document_type=payload.document_type, storage_key=payload.storage_key, storage_version_id=version_id, original_filename=payload.original_filename, content_type=content_type, size_bytes=size, expires_on=payload.expires_on); db.add(document); await db.flush()
     return {"id": str(document.id), "status": "uploaded"}
@@ -159,11 +166,11 @@ async def complete_upload(payload: CompleteUpload, user: Annotated[User, Depends
 async def submit(application_id: uuid.UUID, user: Annotated[User, Depends(current_user)], db: AsyncSession = Depends(get_db), storage: PrivateDocumentStorage = Depends(get_private_document_storage)) -> dict[str, object]:
     provider, item = await own_application(user, db)
     if not item or item.id != application_id or item.status not in {"registered", "resubmit_required"}: raise HTTPException(409, "Your application can't be sent yet. Check that every required document is uploaded.")
-    present = {d.document_type for d in item.documents if d.status != "rejected"}
+    present = {d.document_type for d in item.documents if d.status not in INACTIVE}
     missing = REQUIRED.get(provider.provider_type, REQUIRED["driver"]) - present
     if missing: raise HTTPException(422, {"message": "Required documents are missing", "missing": sorted(missing)})
     for document in item.documents:
-        if document.status != "rejected":
+        if document.status not in INACTIVE:
             await require_bound_clean_scan(storage, document)
     item.status = "under_review"; item.submitted_at = datetime.now(UTC); provider.kyc_status = "under_review"
     return view(item, provider)
@@ -188,29 +195,53 @@ async def review(application_id: uuid.UUID, payload: ReviewInput, admin: Annotat
     if provider.user_id == admin.id: raise HTTPException(403, "You cannot review your own verification documents")
     if payload.decision == "verified":
         required = REQUIRED.get(provider.provider_type, REQUIRED["driver"])
-        documents = {document.document_type: document for document in item.documents if document.status != "rejected"}
+        documents = {document.document_type: document for document in item.documents if document.status not in INACTIVE}
         unacceptable = sorted(document_type for document_type in required if document_type not in documents or payload.document_decisions.get(document_type) != "accepted" or (documents[document_type].expires_on and documents[document_type].expires_on < date.today()))
         if unacceptable:
             raise HTTPException(422, {"message": "Required documents must be accepted and current", "documents": unacceptable})
     # Acceptance also matters during resubmit/rejection reviews, not only
     # application approval. Never accept unbound or unscanned evidence.
     for document in item.documents:
-        if document.status != "rejected" and payload.document_decisions.get(document.document_type) == "accepted":
+        if document.status not in INACTIVE and payload.document_decisions.get(document.document_type) == "accepted":
             await require_bound_clean_scan(storage, document)
     item.status = payload.decision; item.reviewed_at = datetime.now(UTC); item.reviewed_by = admin.id; item.decision_reason = payload.reason
     provider.kyc_status = payload.decision; provider.active = payload.decision != "suspended"
     for document in item.documents:
-        if document.status != "rejected" and document.document_type in payload.document_decisions:
+        if document.status not in INACTIVE and document.document_type in payload.document_decisions:
             document.status = payload.document_decisions[document.document_type]
             document.rejection_reason = payload.reason if document.status == "rejected" else None
     db.add(KYCReviewEvent(application_id=item.id, actor_id=admin.id, previous_status=previous, new_status=payload.decision, reason=payload.reason, document_decisions=payload.document_decisions))
     return view(item, provider)
 
 
+@router.post("/admin/documents/{document_id}/remove")
+async def remove_document(document_id: uuid.UUID, payload: RemoveDocumentInput, admin: Annotated[User, Depends(require_roles("admin", "superadmin"))], db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+    found = await db.get(KYCDocument, document_id)
+    if not found: raise HTTPException(404, "Document not found")
+    # Lock the application first so a delete and a review cannot overwrite each other.
+    item = await db.scalar(select(KYCApplication).options(selectinload(KYCApplication.documents)).where(KYCApplication.id == found.application_id).with_for_update().execution_options(populate_existing=True))
+    document = next((d for d in item.documents if d.id == document_id and d.status != "removed"), None) if item else None
+    if not item or not document: raise HTTPException(404, "Document not found")
+    provider = await db.get(ProviderProfile, item.provider_id)
+    if not provider: raise HTTPException(404, "Provider profile not found")
+    if provider.user_id == admin.id: raise HTTPException(403, "You cannot delete your own verification documents")
+    before = {"status": document.status, "application_status": item.status}
+    # Losing required evidence ends the review or approval and lets the person upload again.
+    needed = document.status != "rejected" and document.document_type in REQUIRED.get(provider.provider_type, REQUIRED["driver"])
+    if needed and item.status in {"under_review", "verified"}:
+        db.add(KYCReviewEvent(application_id=item.id, actor_id=admin.id, previous_status=item.status, new_status="resubmit_required", reason=payload.reason, document_decisions={document.document_type: "removed"}))
+        item.status = provider.kyc_status = "resubmit_required"
+        item.decision_reason = payload.reason; item.reviewed_at = datetime.now(UTC); item.reviewed_by = admin.id
+    document.status = "removed"
+    db.add(AuditLog(actor_id=admin.id, action="kyc.document_removed", entity_type="kyc_document", entity_id=document.id, before=before, after={"status": "removed", "type": document.document_type, "reason": payload.reason, "application_status": item.status}))
+    await db.commit()
+    return view(item, provider)
+
+
 @router.get("/documents/{document_id}/download")
 async def download(document_id: uuid.UUID, user: Annotated[User, Depends(current_user)], db: AsyncSession = Depends(get_db), storage: PrivateDocumentStorage = Depends(get_private_document_storage)) -> dict[str, str | int]:
     document = await db.get(KYCDocument, document_id)
-    if not document: raise HTTPException(404, "Document not found")
+    if not document or document.status == "removed": raise HTTPException(404, "Document not found")
     item = await db.get(KYCApplication, document.application_id)
     if not item: raise HTTPException(404, "Verification application not found")
     provider = await db.get(ProviderProfile, item.provider_id)
@@ -230,5 +261,5 @@ async def download(document_id: uuid.UUID, user: Annotated[User, Depends(current
 @router.get("/admin/expiring-documents")
 async def expiring_documents(days: int = Query(default=30, ge=1, le=180), _: User = Depends(require_roles("admin", "superadmin")), db: AsyncSession = Depends(get_db)) -> list[dict[str, object]]:
     cutoff = date.today() + timedelta(days=days)
-    documents = list(await db.scalars(select(KYCDocument).where(KYCDocument.expires_on.is_not(None), KYCDocument.expires_on <= cutoff).order_by(KYCDocument.expires_on)))
+    documents = list(await db.scalars(select(KYCDocument).where(KYCDocument.expires_on.is_not(None), KYCDocument.expires_on <= cutoff, KYCDocument.status != "removed").order_by(KYCDocument.expires_on)))
     return [{"id": str(d.id), "type": d.document_type, "expires_on": d.expires_on, "status": "expired" if d.expires_on and d.expires_on < date.today() else "expiring"} for d in documents]

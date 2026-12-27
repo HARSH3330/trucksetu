@@ -105,3 +105,56 @@ def test_verified_customer_can_renew_changed_policy_without_losing_history(monke
                 async with factory() as db:
                     old=await db.get(CustomerKYCApplication,old_id);assert old.status=='superseded'
     run_local(exercise())
+
+
+def test_admin_deletes_a_customer_document_and_the_customer_uploads_again(monkeypatch,tmp_path):
+    configure(monkeypatch)
+    monkeypatch.setattr(settings,'CUSTOMER_KYC_TEST_SIMULATION',False)
+    monkeypatch.setattr(settings,'CUSTOMER_KYC_REQUIRED_DOCUMENTS','pan')
+    monkeypatch.setattr(settings,'CUSTOMER_KYC_CONSENT_TEXT','FICTIONAL LOCAL CONSENT: private sample documents are reviewed solely for this isolated test.')
+    monkeypatch.setattr(settings,'CUSTOMER_KYC_POLICY_VERSION','fictional-delete-v1')
+    storage=LocalDocumentStorage(tmp_path,'local-control-token-not-production','http://localhost')
+    monkeypatch.setattr(customer_kyc,'get_private_document_storage',lambda:storage)
+    async def exercise():
+        async with migrated_schema() as (_,factory):
+            monkeypatch.setattr(database,'get_session_factory',lambda:factory)
+            headers,payload,_,_=await actors_and_payload(factory)
+            async with factory() as db:
+                admin=User(email=f'fictional-admin-{uuid.uuid4()}@example.com',full_name='Fictional local reviewer',password_hash='not-used',roles=[UserRole(role='admin')]);db.add(admin);await db.commit()
+                admin_headers={'Authorization':'Bearer '+create_access_token({'sub':str(admin.id),'sv':0})}
+            app.dependency_overrides[get_private_document_storage]=lambda:storage
+            base='/api/v1/customer-kyc';why={'reason':'Fictional wrong file uploaded.'}
+            try:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://localhost') as client:
+                    policy=(await client.get(base+'/policy',headers=headers[0])).json()
+                    identity=(await client.post(base+'/applications',headers=headers[0],json={'consent_version':policy['version'],'consent_sha256':policy['consent_sha256']})).json()['id']
+                    async def upload_and_approve():
+                        value={'document_type':'pan','filename':'fictional.pdf','content_type':'application/pdf'}
+                        key=(await client.post(base+'/uploads',headers=headers[0],json=value)).json()['storage_key']
+                        storage.put(key,b'%PDF-1.4 fictional local-only document','application/pdf');storage.set_scan_status(key,'NO_THREATS_FOUND')
+                        response=await client.post(base+'/documents',headers=headers[0],json={**value,'storage_key':key});assert response.status_code==201,response.text
+                        documents=response.json()['documents'];assert len(documents)==1
+                        assert (await client.post(base+'/submit',headers=headers[0])).status_code==200
+                        approved=await client.post(f'{base}/admin/applications/{identity}/review',headers=admin_headers,json={'decision':'verified','reason':'Fictional document reviewed.','document_decisions':{documents[0]['id']:'accepted'}})
+                        assert approved.status_code==200,approved.text
+                        return documents[0]['id']
+                    first=await upload_and_approve();remove=f'{base}/admin/documents/{first}/remove'
+                    assert (await client.post(remove,json=why)).status_code==401
+                    for other in (headers[0],headers[1]):
+                        assert (await client.post(remove,headers=other,json=why)).status_code==403
+                    assert (await client.post(remove,headers=admin_headers,json={'reason':'short'})).status_code==422
+                    removed=await client.post(remove,headers=admin_headers,json=why);assert removed.status_code==200,removed.text
+                    assert removed.json()['status']=='resubmit_required' and removed.json()['documents']==[]
+                    assert (await client.post(remove,headers=admin_headers,json=why)).status_code==404
+                    assert (await client.get(f'{base}/documents/{first}/download',headers=headers[0])).status_code==404
+                    mine=(await client.get(base+'/me',headers=headers[0])).json()
+                    assert mine['documents']==[] and mine['decision_reason']==why['reason']
+                    assert (await client.post('/api/v1/demands',headers=headers[0],json=payload)).status_code==403
+                    assert (await client.post(base+'/submit',headers=headers[0])).status_code==422
+                    second=await upload_and_approve();assert second!=first
+                    published=await client.post('/api/v1/demands',headers=headers[0],json=payload);assert published.status_code==201,published.text
+                    async with factory() as db:
+                        logs=list(await db.scalars(select(AuditLog).where(AuditLog.entity_id==uuid.UUID(identity),AuditLog.action=='customer_kyc.document_removed')))
+                        assert len(logs)==1 and logs[0].after['document_id']==first and logs[0].after['reason']==why['reason']
+            finally:app.dependency_overrides.pop(get_private_document_storage,None)
+    run_local(exercise())

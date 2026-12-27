@@ -18,6 +18,9 @@ router=APIRouter(prefix='/api/v1/customer-kyc',tags=['customer verification'],ro
 customer=require_roles('customer')
 admin=require_roles('admin','superadmin')
 
+# "removed" files keep their row, private object and audit trail but leave every list, download and review.
+INACTIVE={'rejected','removed'}
+
 
 class Start(BaseModel):
     consent_version: str=Field(min_length=1,max_length=80)
@@ -40,12 +43,16 @@ class Review(BaseModel):
     document_decisions: dict[uuid.UUID,Literal['accepted','rejected']]=Field(default_factory=dict)
 
 
+class Removal(BaseModel):
+    reason: str=Field(min_length=10,max_length=2000)
+
+
 def audit(db,actor,action,item,after):
     db.add(AuditLog(actor_id=actor,action='customer_kyc.'+action,entity_type='customer_kyc',entity_id=item.id,after=after))
 
 
 async def view(db,item):
-    docs=list(await db.scalars(select(CustomerKYCDocument).where(CustomerKYCDocument.application_id==item.id).order_by(CustomerKYCDocument.created_at)))
+    docs=list(await db.scalars(select(CustomerKYCDocument).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.status!='removed').order_by(CustomerKYCDocument.created_at)))
     consent=await application_consent(db,item)
     return dict(consent_sha256=consent.get("consent_sha256"),id=str(item.id),status=item.status,policy_version=item.policy_version,required_documents=item.required_documents,decision_reason=item.decision_reason,documents=[dict(id=str(d.id),type=d.document_type,status=d.status) for d in docs])
 
@@ -121,7 +128,7 @@ async def complete(payload:Complete,db=Depends(get_db),user=Depends(customer),st
         raise
     except Exception as exc:
         raise HTTPException(503,'Uploaded document could not be verified') from exc
-    existing=await db.scalar(select(CustomerKYCDocument.id).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.document_type==payload.document_type,CustomerKYCDocument.status!='rejected'))
+    existing=await db.scalar(select(CustomerKYCDocument.id).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.document_type==payload.document_type,CustomerKYCDocument.status.not_in(INACTIVE)))
     if existing:
         raise HTTPException(409,'Remove the old document before uploading a new one.')
     candidate.application_id=item.id;candidate.document_type=payload.document_type;candidate.content_type=detected;candidate.size_bytes=size
@@ -134,7 +141,7 @@ async def complete(payload:Complete,db=Depends(get_db),user=Depends(customer),st
 @router.post('/submit')
 async def submit(db=Depends(get_db),user=Depends(customer),storage=Depends(get_private_document_storage)):
     item=await editable(db,user)
-    docs=list(await db.scalars(select(CustomerKYCDocument).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.status!='rejected')))
+    docs=list(await db.scalars(select(CustomerKYCDocument).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.status.not_in(INACTIVE))))
     if {d.document_type for d in docs}!=set(item.required_documents):
         raise HTTPException(422,'Required customer documents are missing')
     for document in docs:
@@ -158,7 +165,7 @@ async def review(identity:uuid.UUID,payload:Review,db=Depends(get_db),user=Depen
         raise HTTPException(409,'Customer application is not reviewable')
     if item.user_id==user.id:
         raise HTTPException(403,'You cannot review your own identity documents')
-    docs=list(await db.scalars(select(CustomerKYCDocument).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.status!='rejected')))
+    docs=list(await db.scalars(select(CustomerKYCDocument).where(CustomerKYCDocument.application_id==item.id,CustomerKYCDocument.status.not_in(INACTIVE))))
     if not set(payload.document_decisions).issubset({d.id for d in docs}):
         raise HTTPException(422,'Document decision does not belong to this application')
     if payload.decision=='verified' and (set(item.required_documents)!={d.document_type for d in docs} or any(payload.document_decisions.get(d.id)!='accepted' for d in docs)):
@@ -179,11 +186,33 @@ async def review(identity:uuid.UUID,payload:Review,db=Depends(get_db),user=Depen
     return await view(db,item)
 
 
+@router.post('/admin/documents/{identity}/remove')
+async def remove_document(identity:uuid.UUID,payload:Removal,db=Depends(get_db),user=Depends(admin)):
+    found=await db.get(CustomerKYCDocument,identity)
+    if not found:
+        raise HTTPException(404,'Customer document not found')
+    # Lock the application first so a delete and a review cannot overwrite each other.
+    item=await db.scalar(select(CustomerKYCApplication).where(CustomerKYCApplication.id==found.application_id).with_for_update())
+    document=await db.scalar(select(CustomerKYCDocument).where(CustomerKYCDocument.id==identity,CustomerKYCDocument.status!='removed').execution_options(populate_existing=True))
+    if not item or not document:
+        raise HTTPException(404,'Customer document not found')
+    if item.user_id==user.id:
+        raise HTTPException(403,'You cannot delete your own identity documents')
+    previous={'status':document.status,'application_status':item.status}
+    # Losing required evidence ends the review or approval and lets the customer upload again.
+    if document.status!='rejected' and item.status in {'under_review','verified'}:
+        item.status='resubmit_required';item.reviewed_by=user.id;item.reviewed_at=datetime.now(UTC);item.decision_reason=payload.reason
+    document.status='removed'
+    audit(db,user.id,'document_removed',item,{'document_id':str(document.id),'type':document.document_type,'previous':previous,'application_status':item.status,'reason':payload.reason})
+    await db.commit()
+    return await view(db,item)
+
+
 @router.get('/documents/{identity}/download')
 async def download(identity:uuid.UUID,db=Depends(get_db),user=Depends(require_roles('customer','admin','superadmin')),storage=Depends(get_private_document_storage)):
     document=await db.get(CustomerKYCDocument,identity)
     item=await db.get(CustomerKYCApplication,document.application_id) if document else None
-    if not item or (item.user_id!=user.id and not {r.role for r in user.roles}.intersection({'admin','superadmin'})):
+    if not item or document.status=='removed' or (item.user_id!=user.id and not {r.role for r in user.roles}.intersection({'admin','superadmin'})):
         raise HTTPException(404,'Customer document not found')
     await clean_document(storage,document)
     url=await run_in_threadpool(storage.download_url,document.storage_key,document.storage_version_id)

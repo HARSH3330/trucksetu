@@ -247,3 +247,9 @@ Owner decision (20 Nov 2026): demands posted before this change also show their 
 - The goods description is now a labelled block on load cards and in the bid form.
 - Privacy notice bumped to `privacy-v6-20261223`; legal review of the wording is still needed.
 - Release order: migration `20261223_37` first, then API, then website.
+
+## Admin delete for submitted identity documents (23 December 2026)
+
+Admins can delete a customer, truck owner or driver verification document from the review queue, with a reason of at least 10 characters. Routes: `POST /kyc/admin/documents/{id}/remove` and `POST /customer-kyc/admin/documents/{id}/remove`. The file is marked `removed`: it leaves every list and download, while the row, the private stored object and the audit entry are kept. Deleting required evidence from an application under review or verified moves it to `resubmit_required` so the person can upload again. Admins cannot delete their own identity documents.
+
+Release order: run migration `20261223_38` before the API. Without it, a customer whose document was deleted cannot upload a replacement.
