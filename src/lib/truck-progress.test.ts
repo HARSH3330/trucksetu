@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest'
-import {documentProgress,truckStatus,vehicleDocumentLabel} from './truck-progress'
+import {documentProgress,paperExpired,truckStatus,vehicleDocumentLabel} from './truck-progress'
 
 it('says how many of the five truck documents are accepted and what to upload next',()=>{
   expect(documentProgress([])).toBe('All 5 documents accepted')
@@ -18,4 +18,10 @@ it('counts uploaded files as waiting for review and points to the next file stil
 it('labels truck document types for people',()=>{
   expect(vehicleDocumentLabel('rc')).toBe('Registration certificate (RC)')
   expect(vehicleDocumentLabel('pollution')).toBe('Pollution certificate (PUC)')
+})
+it('treats a paper as valid through its expiry day, using the same UTC date as the server',()=>{
+  const now=new Date('2026-12-23T20:00:00Z')
+  expect(paperExpired('2026-12-22',now)).toBe(true)
+  expect(paperExpired('2026-12-23',now)).toBe(false)
+  expect(paperExpired('2027-01-15',now)).toBe(false)
 })

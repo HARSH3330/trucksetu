@@ -34,17 +34,32 @@ class Decision(BaseModel):
     status: Literal['accepted','rejected']
     reason: str=Field(min_length=10,max_length=2000)
 
+class Removal(BaseModel):
+    reason: str=Field(min_length=10,max_length=2000)
+
+# Retired files keep their row, stored object and audit trail but leave every list, download and review.
+RETIRED={'removed','replaced'}
+ADMIN_ROLES={'admin','superadmin'}
+
 async def authorized_vehicle(vehicle_id:uuid.UUID,user:User,db:AsyncSession)->CarrierVehicle:
     vehicle=await db.scalar(select(CarrierVehicle).where(CarrierVehicle.id==vehicle_id).with_for_update())
     if not vehicle:raise HTTPException(404,'Vehicle not found')
     provider=await db.get(ProviderProfile,vehicle.provider_id)
     roles={r.role for r in user.roles}
-    if not provider or (provider.user_id!=user.id and not roles.intersection({'admin','superadmin'})):
+    if not provider or (provider.user_id!=user.id and not roles.intersection(ADMIN_ROLES)):
         raise HTTPException(404,'Vehicle not found')
     return vehicle
 
 def read(item:VehicleDocument)->dict[str,object]:
     return {'id':str(item.id),'type':item.document_type,'filename':item.original_filename,'status':item.status,'expires_on':item.expires_on.isoformat(),'review_reason':item.review_reason}
+
+async def replaceable_document(db:AsyncSession,vehicle:CarrierVehicle,kind:str,user:User)->VehicleDocument|None:
+    """The current file a new upload would replace, or 409 when this user may not replace it now."""
+    current=await db.scalar(select(VehicleDocument).where(VehicleDocument.vehicle_id==vehicle.id,VehicleDocument.document_type==kind,VehicleDocument.status.in_(['uploaded','accepted'])).order_by(VehicleDocument.created_at.desc()).limit(1))
+    if ADMIN_ROLES.intersection(role.role for role in user.roles):return current
+    if vehicle.status=='approved' and not (current and current.expires_on<date.today()):
+        raise HTTPException(409,'This truck is approved, so you can only replace a paper after it expires. To change it sooner, contact support.')
+    return current
 
 async def clean(storage:PrivateDocumentStorage,key:str,version_id:str)->None:
     if not version_id or version_id=='null':raise HTTPException(503,'Immutable document version is unavailable')
@@ -62,14 +77,14 @@ async def require_accepted_documents(db:AsyncSession,vehicle_id:uuid.UUID,throug
 @router.get('/carrier-vehicles/{vehicle_id}/documents')
 async def list_documents(vehicle_id:uuid.UUID,user:User=Depends(current_user),db:AsyncSession=Depends(get_db))->list[dict[str,object]]:
     await authorized_vehicle(vehicle_id,user,db)
-    items=await db.scalars(select(VehicleDocument).where(VehicleDocument.vehicle_id==vehicle_id).order_by(VehicleDocument.created_at))
+    items=await db.scalars(select(VehicleDocument).where(VehicleDocument.vehicle_id==vehicle_id,VehicleDocument.status.not_in(RETIRED)).order_by(VehicleDocument.created_at))
     return [read(item) for item in items]
 
 @router.post('/carrier-vehicles/{vehicle_id}/uploads')
-async def prepare(vehicle_id:uuid.UUID,payload:Upload,request:Request,user:User=Depends(require_roles('provider','fleet_owner')),db:AsyncSession=Depends(get_db),storage:PrivateDocumentStorage=Depends(get_private_document_storage))->dict[str,object]:
+async def prepare(vehicle_id:uuid.UUID,payload:Upload,request:Request,user:User=Depends(require_roles('provider','fleet_owner','admin','superadmin')),db:AsyncSession=Depends(get_db),storage:PrivateDocumentStorage=Depends(get_private_document_storage))->dict[str,object]:
     await enforce_rate_limit(request,'vehicle-upload',20,600,str(user.id))
     vehicle=await authorized_vehicle(vehicle_id,user,db)
-    if vehicle.status=='approved':raise HTTPException(409,'To replace approved papers, the truck must first be paused by an admin.')
+    await replaceable_document(db,vehicle,payload.document_type,user)
     kind=f'vehicle_{vehicle.id}_{payload.document_type}'
     try:key,url=await run_in_threadpool(storage.upload_url,vehicle.provider_id,kind,payload.filename,payload.content_type)
     except ValueError as exc:raise HTTPException(422,'Invalid document filename or type') from exc
@@ -77,10 +92,10 @@ async def prepare(vehicle_id:uuid.UUID,payload:Upload,request:Request,user:User=
     return {'storage_key':key,'upload_url':url,'expires_in':600}
 
 @router.post('/carrier-vehicles/{vehicle_id}/documents',status_code=201)
-async def register(vehicle_id:uuid.UUID,payload:Complete,request:Request,user:User=Depends(require_roles('provider','fleet_owner')),db:AsyncSession=Depends(get_db),storage:PrivateDocumentStorage=Depends(get_private_document_storage))->dict[str,object]:
+async def register(vehicle_id:uuid.UUID,payload:Complete,request:Request,user:User=Depends(require_roles('provider','fleet_owner','admin','superadmin')),db:AsyncSession=Depends(get_db),storage:PrivateDocumentStorage=Depends(get_private_document_storage))->dict[str,object]:
     await enforce_rate_limit(request,'vehicle-register',30,600,str(user.id))
     vehicle=await authorized_vehicle(vehicle_id,user,db)
-    if vehicle.status=='approved':raise HTTPException(409,'To replace approved papers, the truck must first be paused by an admin.')
+    current=await replaceable_document(db,vehicle,payload.document_type,user)
     prefix=f'kyc/{vehicle.provider_id}/vehicle_{vehicle.id}_{payload.document_type}/'
     if not payload.storage_key.startswith(prefix):raise HTTPException(422,'Invalid document reference')
     if payload.expires_on<date.today():raise HTTPException(422,'Document is expired')
@@ -96,13 +111,13 @@ async def register(vehicle_id:uuid.UUID,payload:Complete,request:Request,user:Us
     size=int(metadata.get('ContentLength',0))
     if size<=0 or size>10*1024*1024 or detected!=payload.content_type or metadata.get('ContentType')!=detected:
         raise HTTPException(422,"This file can't be used. Upload a PDF, JPG or PNG file under 10 MB.")
-    if await db.scalar(select(VehicleDocument.id).where(VehicleDocument.vehicle_id==vehicle.id,VehicleDocument.document_type==payload.document_type,VehicleDocument.status!='rejected')):
-        raise HTTPException(409,'Remove the current document before uploading a new one.')
+    before={'replaced_document_id':str(current.id) if current else None,'vehicle_status':vehicle.status}
+    if current:current.status='replaced'
     item=VehicleDocument(vehicle_id=vehicle.id,document_type=payload.document_type,storage_key=payload.storage_key,storage_version_id=version_id,original_filename=payload.filename,content_type=payload.content_type,size_bytes=size,expires_on=payload.expires_on,status='uploaded')
     db.add(item);await db.flush()
     setattr(vehicle,f'{payload.document_type}_expires_on',payload.expires_on)
     vehicle.status='pending'
-    db.add(AuditLog(actor_id=user.id,action='vehicle.document_registered',entity_type='vehicle_document',entity_id=item.id,after={'type':item.document_type,'vehicle_id':str(vehicle.id)}))
+    db.add(AuditLog(actor_id=user.id,action='vehicle.document_registered',entity_type='vehicle_document',entity_id=item.id,before=before,after={'type':item.document_type,'vehicle_id':str(vehicle.id)}))
     await db.commit()
     return read(item)
 
@@ -110,7 +125,7 @@ async def register(vehicle_id:uuid.UUID,payload:Complete,request:Request,user:Us
 async def download(vehicle_id:uuid.UUID,document_id:uuid.UUID,user:User=Depends(current_user),db:AsyncSession=Depends(get_db),storage:PrivateDocumentStorage=Depends(get_private_document_storage))->dict[str,object]:
     await authorized_vehicle(vehicle_id,user,db)
     item=await db.get(VehicleDocument,document_id)
-    if not item or item.vehicle_id!=vehicle_id:raise HTTPException(404,'Document not found')
+    if not item or item.vehicle_id!=vehicle_id or item.status in RETIRED:raise HTTPException(404,'Document not found')
     await clean(storage,item.storage_key,item.storage_version_id)
     try:url=await run_in_threadpool(storage.download_url,item.storage_key,item.storage_version_id)
     except Exception as exc:raise HTTPException(503,'Document access unavailable') from exc
@@ -122,7 +137,7 @@ async def download(vehicle_id:uuid.UUID,document_id:uuid.UUID,user:User=Depends(
 async def review(vehicle_id:uuid.UUID,document_id:uuid.UUID,payload:Decision,user:User=Depends(require_roles('admin','superadmin')),db:AsyncSession=Depends(get_db),storage_factory:Callable[[],PrivateDocumentStorage]=Depends(get_document_storage_factory))->dict[str,object]:
     vehicle=await authorized_vehicle(vehicle_id,user,db)
     item=await db.get(VehicleDocument,document_id)
-    if not item or item.vehicle_id!=vehicle_id:raise HTTPException(404,'Document not found')
+    if not item or item.vehicle_id!=vehicle_id or item.status in RETIRED:raise HTTPException(404,'Document not found')
     if item.status=='rejected':raise HTTPException(409,'This document was rejected. Please upload a new one.')
     if payload.status=='accepted':
         if item.expires_on<date.today():raise HTTPException(422,'Document is expired')
@@ -133,3 +148,15 @@ async def review(vehicle_id:uuid.UUID,document_id:uuid.UUID,payload:Decision,use
     db.add(AuditLog(actor_id=user.id,action='vehicle.document_reviewed',entity_type='vehicle_document',entity_id=item.id,before={'status':previous},after={'status':item.status,'reason':payload.reason,'vehicle_status':vehicle.status}))
     await db.commit()
     return read(item)
+
+@router.post('/admin/carrier-vehicles/{vehicle_id}/documents/{document_id}/remove',status_code=204)
+async def remove(vehicle_id:uuid.UUID,document_id:uuid.UUID,payload:Removal,user:User=Depends(require_roles('admin','superadmin')),db:AsyncSession=Depends(get_db))->None:
+    vehicle=await authorized_vehicle(vehicle_id,user,db)
+    item=await db.get(VehicleDocument,document_id)
+    if not item or item.vehicle_id!=vehicle_id or item.status in RETIRED:raise HTTPException(404,'Document not found')
+    before={'status':item.status,'vehicle_status':vehicle.status}
+    # A rejected file was never evidence for approval, so removing it does not pause the truck.
+    if item.status!='rejected' and vehicle.status=='approved':vehicle.status='suspended'
+    item.status='removed'
+    db.add(AuditLog(actor_id=user.id,action='vehicle.document_removed',entity_type='vehicle_document',entity_id=item.id,before=before,after={'status':item.status,'reason':payload.reason,'vehicle_status':vehicle.status}))
+    await db.commit()

@@ -14,3 +14,5 @@ export function documentProgress(missing:string[]|undefined,awaiting:string[]=[]
 
 const STATUSES:Record<string,string>={pending:'Waiting for review',approved:'Approved',rejected:'Rejected',suspended:'Suspended'}
 export const truckStatus=(status:string)=>STATUSES[status]||status.replaceAll('_',' ')
+/** Mirrors the server: valid through the expiry day, compared on the UTC date. */
+export const paperExpired=(expiresOn:string,now:Date=new Date())=>expiresOn<now.toISOString().slice(0,10)
