@@ -2,8 +2,9 @@
 -- TransivoX offers, each with its standard inside size so the add-truck form can fill it in.
 -- Owners can still correct the size to match their RC. Where the owner's sheet gives a range, the
 -- smaller value is used so no truck is listed larger than it is.
--- Tata Ace and Bolero have no stored size: the sheet gives the whole vehicle's outside size, not the
--- loading space, so those owners type their own until the deck size is confirmed.
+-- Tata Ace and Bolero: the sheet gives the whole vehicle's outside size, not the loading space, so these use
+-- published loading sizes (27 Dec 2026, owner asked for a web lookup): Ace 7 x 4.8 x 4.8 ft, Bolero 8 x 5 x 4.8 ft,
+-- rounded down to the centimetre. The makers' decks are slightly larger (2.20 x 1.49 m and 2.54 x 1.70 m).
 -- Every other type is switched off (never deleted): trucks already on one keep their records.
 -- Safe to run twice. Run as one transaction, after scripts/add-live-truck-types.sql or on its own.
 
@@ -23,8 +24,8 @@ WHERE name = 'Truck 20–22 ft, 6-wheel'
   AND NOT EXISTS (SELECT 1 FROM vehicle_categories WHERE name = 'Truck 22 ft, 6-wheel');
 
 WITH wanted (name, min_t, max_t, length_m, width_m, height_m, description) AS (VALUES
-  ('Mini truck, 7–8 ft (Tata Ace class)', 0.100, 1.000, NULL::numeric, NULL::numeric, NULL::numeric, 'Small city loads such as parcels, furniture and shop goods.'),
-  ('Pickup, 8–9 ft (Bolero Pickup class)', 0.500, 2.000, NULL, NULL, NULL, 'Light loads within a city or to nearby towns.'),
+  ('Mini truck, 7–8 ft (Tata Ace class)', 0.100, 1.000, 2.130, 1.460, 1.460, 'Small city loads such as parcels, furniture and shop goods.'),
+  ('Pickup, 8–9 ft (Bolero Pickup class)', 0.500, 2.000, 2.430, 1.520, 1.460, 'Light loads within a city or to nearby towns.'),
   ('LCV 14 ft', 1.000, 4.000, 4.270, 1.830, 1.830, 'Light commercial vehicle, 4-wheel.'),
   ('LCV 17 ft', 2.000, 7.000, 5.180, 1.830, 2.130, 'Light commercial vehicle, 4- or 6-wheel.'),
   ('Truck 19 ft', 3.000, 9.000, 5.800, 2.100, 2.100, 'Medium truck, 6-wheel.'),
