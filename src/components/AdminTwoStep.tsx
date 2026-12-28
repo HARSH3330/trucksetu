@@ -1,4 +1,5 @@
 import React,{useCallback,useEffect,useId,useRef,useState} from 'react'
+import {QRCodeSVG} from 'qrcode.react'
 import {apiFetch} from '../lib/api'
 import {sixDigits} from './AdminCodeStep'
 import './AdminTwoStep.css'
@@ -16,9 +17,9 @@ export function SetupSteps({setup,busy,error,onEnable}:{setup:TwoStepSetup;busy:
   }
   return <form className="two-step auth-form" onSubmit={event=>{event.preventDefault();if(!busy)onEnable(code)}}>
     <ol>
-      <li><p><b>Add TransivoX to your authenticator app.</b> Choose “Enter a setup key”, use any account name, and pick “Time based”.</p><small>Setup key</small><code>{setup.setup_key}</code><div className="step-actions"><a href={setup.app_link}>Open in an authenticator app</a></div></li>
+      <li><p><b>Add TransivoX to your authenticator app.</b> In the app, choose “Scan a QR code” and point your phone at this one.</p><QRCodeSVG className="setup-qr" value={setup.app_link} size={208} marginSize={4} level="M" title="QR code for your authenticator app"/><div className="step-actions on-phone"><a href={setup.app_link}>Open in an authenticator app</a></div><small>Can’t scan it? Choose “Enter a setup key”, copy this key exactly, and pick “Time based”.</small><code>{setup.setup_key}</code></li>
       <li><p><b>Save these recovery codes somewhere safe, away from your phone.</b> Each one signs you in once if you lose your phone. They are not shown again.</p><ul className="recovery-codes" aria-label="Recovery codes">{setup.recovery_codes.map(item=><li key={item}>{item}</li>)}</ul><div className="step-actions"><button type="button" onClick={()=>void copy()}>Copy codes</button></div><p role="status">{copied}</p><label className="saved-codes"><input type="checkbox" required checked={saved} onChange={event=>setSaved(event.target.checked)}/><span>I have saved my recovery codes</span></label></li>
-      <li><label>Enter the 6-digit code your app shows now<input aria-describedby={error?errorId:undefined} required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" value={code} onChange={event=>setCode(sixDigits(event.target.value))}/></label></li>
+      <li><label>Enter the 6-digit code your app shows now<input aria-describedby={error?errorId:undefined} required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" value={code} onChange={event=>setCode(sixDigits(event.target.value))}/></label><small>If your codes are refused, set your phone’s date and time to automatic. Then close this window and start again with a new QR code.</small></li>
     </ol>
     {error&&<div id={errorId} className="form-error" role="alert">{error}</div>}
     <button className="auth-submit" disabled={busy||!saved}>{busy?'Please wait…':'Turn on two-step login'}</button>

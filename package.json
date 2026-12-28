@@ -17,6 +17,7 @@
   "dependencies": {
     "@vitejs/plugin-react": "latest",
     "lucide-react": "1.32.0",
+    "qrcode.react": "4.2.0",
     "react": "latest",
     "react-dom": "latest",
     "typescript": "latest",
@@ -27,6 +28,7 @@
     "@types/node": "^26.6.4",
     "@types/react": "latest",
     "@types/react-dom": "latest",
+    "jsqr": "1.4.0",
     "vitest": "4.1.12"
   }
 }

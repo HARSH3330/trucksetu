@@ -1,5 +1,6 @@
 import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
+import jsQR from 'jsqr'
 import {expect,it} from 'vitest'
 import AccountSecurity from './AccountSecurity'
 import AdminCodeStep,{needsCode,sixDigits} from './AdminCodeStep'
@@ -26,6 +27,25 @@ it('shows the key and every recovery code, and waits until they are saved',()=>{
   const html=renderToStaticMarkup(<SetupSteps setup={{setup_key:'ABCD EFGH',app_link:'otpauth://totp/x',recovery_codes:['AAAA-1','BBBB-2']}} busy={false} error="" onEnable={()=>{}}/>)
   for(const text of ['ABCD EFGH','AAAA-1','BBBB-2','I have saved my recovery codes','signed out everywhere'])expect(html).toContain(text)
   expect(html).toMatch(/<button(?=[^>]*class="auth-submit")(?=[^>]*disabled)/)
+})
+/** Reads the drawn QR code back the way a phone camera would. */
+function scan(html:string):string|undefined{
+  const svg=html.match(/<svg(?=[^>]*class="setup-qr")[^>]*viewBox="0 0 (\d+) \1".*?<\/svg>/)
+  if(!svg)return undefined
+  const size=Number(svg[1]),scale=4,side=size*scale,pixels=new Uint8ClampedArray(side*side*4).fill(255)
+  const dark=[...svg[0].matchAll(/<path fill="#000000" d="([^"]+)"/g)].at(-1)?.[1]||''
+  for(const [,x,y,width] of dark.matchAll(/M(\d+)[ ,](\d+) ?h(\d+)v1H\d+z/g)){
+    for(let row=0;row<scale;row++)for(let col=0;col<Number(width)*scale;col++)pixels.fill(0,((Number(y)*scale+row)*side+Number(x)*scale+col)*4,((Number(y)*scale+row)*side+Number(x)*scale+col)*4+3)
+  }
+  return jsQR(pixels,side,side)?.data
+}
+it('draws a QR code that scans to exactly the setup link',()=>{
+  const link='otpauth://totp/TransivoX:fictional.admin%2Btest@example.com?secret=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&issuer=TransivoX'
+  const html=renderToStaticMarkup(<SetupSteps setup={{setup_key:'ABCD EFGH',app_link:link,recovery_codes:['AAAA-1']}} busy={false} error="" onEnable={()=>{}}/>)
+  expect(scan(html)).toBe(link)
+  expect(html).toContain('QR code for your authenticator app')
+  // Opening an app only works on the phone itself, so the link is marked for touch devices.
+  expect(html).toMatch(/<div class="step-actions on-phone"><a href="otpauth:/)
 })
 it('accepts a code pasted the way authenticator apps show it',()=>{
   expect(sixDigits('123 456')).toBe('123456')

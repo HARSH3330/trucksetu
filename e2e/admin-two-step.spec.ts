@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process'
 import {mkdirSync} from 'node:fs'
 import path from 'node:path'
 import {expect,test,type Page} from '@playwright/test'
+import jsQR from 'jsqr'
 
 const api=(process.env.E2E_API_URL||'').replace(/\/$/,'')
 const origin=new URL(process.env.E2E_WEB_URL||'http://127.0.0.1:5197').origin
@@ -78,6 +79,16 @@ const token=(page:Page)=>page.evaluate(()=>sessionStorage.getItem('transivox_acc
 const adminStatus=async(page:Page)=>{const reply=await page.request.get(`${api}/admin/marketplace-health`,{headers:{Authorization:`Bearer ${await token(page)}`}});return {status:reply.status(),detail:(await reply.json()).detail as string|undefined}}
 const hasCookie=async(page:Page)=>(await page.context().cookies(`${api}/auth/session/refresh`)).some(item=>item.name==='transivox_refresh')
 
+/** Scans the QR code as drawn on the page, as a phone camera would. */
+async function scanQr(page:Page):Promise<string|undefined>{
+  const image=await page.locator('svg.setup-qr').evaluate(async svg=>{
+    const picture=new Image();picture.src='data:image/svg+xml,'+encodeURIComponent(new XMLSerializer().serializeToString(svg));await picture.decode()
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=416
+    const draw=canvas.getContext('2d')!;draw.drawImage(picture,0,0,416,416)
+    return [...draw.getImageData(0,0,416,416).data]
+  })
+  return jsQR(new Uint8ClampedArray(image),416,416)?.data
+}
 async function openTwoStep(page:Page){
   const menu=page.getByRole('button',{name:'Open navigation'})
   if(await menu.isVisible())await menu.click()
@@ -175,6 +186,13 @@ test('setup: wrong password keeps the session, recovery codes must be saved, and
   await dialog.getByRole('button',{name:'Set up two-step login'}).click()
   const key=(await dialog.locator('code').textContent())!
   expect(key).toMatch(/^([A-Z2-7]{4} ){7}[A-Z2-7]{4}$/)
+  const scanned=new URL((await scanQr(page))!)
+  expect(scanned.protocol+scanned.host).toBe('otpauth:totp')
+  expect(decodeURIComponent(scanned.pathname)).toBe(`/TransivoX:${email}`)
+  expect(scanned.searchParams.get('secret')).toBe(key.replace(/ /g,''));expect(scanned.searchParams.get('issuer')).toBe('TransivoX')
+  await expect(dialog.getByRole('img',{name:'QR code for your authenticator app'})).toBeVisible()
+  // With a mouse the link cannot open an app, so it only shows on touch devices.
+  await expect(dialog.locator('a[href^="otpauth:"]')).toBeHidden({timeout:3_000})
   const recovery=await dialog.getByRole('list',{name:'Recovery codes'}).getByRole('listitem').allTextContents()
   expect(recovery).toHaveLength(10);expect(new Set(recovery).size).toBe(10)
   for(const code of recovery)expect(code).toMatch(/^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$/)
