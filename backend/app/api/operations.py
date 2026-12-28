@@ -291,6 +291,7 @@ async def resolve_dispute(dispute_id:uuid.UUID,payload:DisputeResolution,db:Asyn
     if dispute is None:raise HTTPException(404,'Dispute not found')
     if dispute.status not in OPEN_DISPUTE:raise HTTPException(409,'This dispute is already resolved')
     booking=await db.scalar(select(Booking).where(Booking.id==dispute.booking_id).with_for_update())
+    if admin.id==dispute.raised_by or (booking and admin.id==booking.customer_id):raise HTTPException(403,'You cannot resolve a dispute on your own booking')
     others=int(await db.scalar(select(func.count(Dispute.id)).where(Dispute.booking_id==dispute.booking_id,Dispute.id!=dispute.id,Dispute.status.in_(OPEN_DISPUTE))) or 0)
     previous_status,previous_booking=dispute.status,booking.status if booking else None
     dispute.status,dispute.resolution,dispute.resolved_by,dispute.resolved_at='resolved',payload.resolution,admin.id,datetime.now(UTC)

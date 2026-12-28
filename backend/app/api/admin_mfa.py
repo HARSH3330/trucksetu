@@ -60,7 +60,8 @@ def _audit(db: AsyncSession, user: User, action: str, request: Request, **detail
                     request_id=getattr(request.state, 'request_id', None), ip_address=request.client.host if request.client else None))
 
 
-async def _confirm_password(db: AsyncSession, user: User, password: str, request: Request, *, second_step: bool) -> None:
+async def _confirm_password(db: AsyncSession, user: User, password: str, request: Request, *, second_step: bool,
+                            refused: str = 'auth.mfa_password_refused') -> None:
     """A stolen session must not become a quiet way to guess the password, so misses count like failed sign-ins."""
     now = datetime.now(UTC)
     if not second_step and user.locked_until and user.locked_until > now:
@@ -68,7 +69,7 @@ async def _confirm_password(db: AsyncSession, user: User, password: str, request
     if verify_password(password, user.password_hash):
         return
     limit_reached = login_guard.register_failure(user, now, second_step=second_step)
-    _audit(db, user, 'auth.mfa_password_refused', request)
+    _audit(db, user, refused, request)
     await db.commit()
     if limit_reached:
         notify_admin(user, 'failed_sign_ins')

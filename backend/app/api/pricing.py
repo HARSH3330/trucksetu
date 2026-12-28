@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import enforce_rate_limit
 from app.domain import trip_price_suggestion
-from app.models import ApplicationSetting, TripPriceEstimate, User
+from app.models import ApplicationSetting, AuditLog, TripPriceEstimate, User
 
 from app.core.routing import AuthenticationFirstRoute
 
@@ -109,9 +109,10 @@ async def suggest(payload: SuggestionInput, request: Request, db: AsyncSession =
 
 
 @router.put("/admin/rule")
-async def update_rule(payload: RuleUpdate, _: Annotated[User, Depends(require_roles("admin", "superadmin"))], db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def update_rule(payload: RuleUpdate, admin: Annotated[User, Depends(require_roles("admin", "superadmin"))], db: AsyncSession = Depends(get_db)) -> dict[str, object]:
     value = {key: str(value) if isinstance(value, Decimal) else value for key, value in payload.model_dump().items()}
-    setting = await db.get(ApplicationSetting, RULE_KEY)
+    setting = await db.get(ApplicationSetting, RULE_KEY, with_for_update=True)
+    db.add(AuditLog(actor_id=admin.id, action="pricing.rule_changed", entity_type="pricing_rule", before=dict(setting.value) if setting else None, after=value))
     if setting: setting.value = value
     else: db.add(ApplicationSetting(key=RULE_KEY, value=value))
     return {"updated": True, "rule": value}

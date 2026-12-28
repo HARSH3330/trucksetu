@@ -42,6 +42,7 @@ from app.api.notification_emails import router as notification_email_router
 from app.api.ai import router as ai_router
 from app.api.operations import router as operations_router
 from app.api.auth import router as auth_router
+from app.api.admin_access import router as admin_access_router
 from app.api.admin_mfa import router as admin_mfa_router
 from app.api.cookie_sessions import router as cookie_session_router
 from app.api.kyc import router as kyc_router
@@ -107,6 +108,7 @@ app.include_router(ai_router)
 app.include_router(operations_router)
 app.include_router(auth_router)
 app.include_router(admin_mfa_router)
+app.include_router(admin_access_router)
 app.include_router(cookie_session_router)
 app.include_router(recovery_router)
 app.include_router(phone_verification_router)

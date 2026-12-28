@@ -2,12 +2,12 @@
 import uuid
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.api.demands import get_connection_gateway
 from app.core import database
 from app.main import app
-from app.models import AuditLog, Booking, Dispute
+from app.models import AuditLog, Booking, Dispute, UserRole
 from _local_release_db import migrated_schema, run_local
 from test_demand_marketplace_database import LocalGateway, actors_and_payload, configure, prepare_selection
 from test_admin_control_database import actor_id
@@ -45,6 +45,15 @@ def test_admin_resolves_dispute_with_audit_and_booking_returns_to_previous_state
                     assert (await client.post(url, headers=customer, json={'resolution': 'Customer cannot resolve their own dispute'})).status_code == 403
                     assert (await client.post(url, headers=admin, json={'resolution': 'short'})).status_code == 422
                     assert (await client.post(f'/api/v1/admin/disputes/{uuid.uuid4()}/resolve', headers=admin, json={'resolution': 'No such dispute exists here'})).status_code == 404
+                    # An admin who is the customer on this booking cannot decide it.
+                    async with factory() as db:
+                        db.add(UserRole(user_id=actor_id(customer), role='admin'))
+                        await db.commit()
+                    own = await client.post(url, headers=customer, json={'resolution': 'Deciding my own dispute in my favour'})
+                    assert own.status_code == 403 and 'your own' in own.json()['detail']
+                    async with factory() as db:
+                        await db.execute(delete(UserRole).where(UserRole.user_id == actor_id(customer), UserRole.role == 'admin'))
+                        await db.commit()
                     resolved = await client.post(url, headers=admin, json={'resolution': 'Provider confirmed a new pickup slot with the customer.'})
                     assert resolved.status_code == 200, resolved.text
                     assert resolved.json()['status'] == 'resolved' and resolved.json()['booking_status'] == before

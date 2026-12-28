@@ -1,7 +1,7 @@
 import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
-import {expect,it} from 'vitest'
-import AdminRecords,{AuditRow,BookingRow,DisputeRow,RequirementRow,UserRow} from './AdminRecords'
+import {describe,expect,it,vi} from 'vitest'
+import AdminRecords,{AuditRow,BookingRow,DisputeRow,RequirementRow,UserRow,submitAdminAccess} from './AdminRecords'
 
 const person={id:'u1',name:'Fictional Fleet',email:'fleet@example.com',status:'active',roles:['fleet_owner'],email_verified:false,mobile:'••••0001',mobile_verified:true,customer_kyc_status:null,provider_kyc_status:'registered'}
 const noop=()=>{}
@@ -105,4 +105,88 @@ it('shows who did what, why and what changed in the audit log',()=>{
   expect(html).toContain('status: open → resolved')
   const system=renderToStaticMarkup(<AuditRow item={{id:'a2',actor_id:null,actor_name:null,actor_email:null,action:'connection.refund_reconciled',entity_type:'demand_selection',entity_id:null,reason:null,changes:{},request_id:null,created_at:'2026-11-15T10:00:00Z'}}/>)
   expect(system).toContain('System')
+})
+
+describe('admin access',()=>{
+  const customer={...person,name:'Fictional Helper',roles:['customer'],email_verified:true}
+  const admin={...customer,roles:['admin','customer']}
+  const row=(item:typeof person,props:Partial<React.ComponentProps<typeof UserRow>>={})=>renderToStaticMarkup(<UserRow item={item} superadmin open={false} busy={false} onOpen={noop} onClose={noop} onSaved={noop} {...props}/>)
+  const note='Admin accounts are managed separately.'
+
+  it('offers to give access only to the superadmin, on active accounts with no truck role',()=>{
+    expect(row(customer)).toMatch(/<button class="secondary">Give admin access<\/button>/)
+    expect(row({...customer,email_verified:false})).toContain('Give admin access')
+    expect(row(customer,{superadmin:false})).not.toContain('admin access')
+    expect(row({...customer,status:'suspended'})).not.toContain('admin access')
+    for(const role of ['provider','fleet_owner','driver'])expect(row({...customer,roles:['customer',role]})).not.toContain('admin access')
+  })
+
+  it('offers to remove access only to the superadmin, and never on a superadmin account',()=>{
+    expect(row(admin)).toMatch(/<button class="secondary">Remove admin access<\/button>/)
+    expect(row(admin)).not.toContain(note)
+    expect(row(admin)).not.toContain('Give admin access')
+    expect(row(admin)).not.toContain('Change account status')
+    expect(row({...admin,status:'suspended'})).toContain('Remove admin access')
+    expect(row(admin,{superadmin:false})).toContain(note)
+    expect(row(admin,{superadmin:false})).not.toContain('Remove admin access')
+    for(const roles of [['superadmin'],['admin','superadmin']]){
+      expect(row({...admin,roles})).toContain(note)
+      expect(row({...admin,roles})).not.toContain('Remove admin access')
+    }
+  })
+
+  it('does not open the form where the button is not offered',()=>{
+    expect(row(customer,{open:'admin',superadmin:false})).not.toContain('<form')
+    expect(row({...customer,roles:['driver']},{open:'admin'})).not.toContain('<form')
+    expect(row({...admin,roles:['superadmin']},{open:'admin'})).not.toContain('<form')
+  })
+
+  it('explains what an admin can do and how they sign in before access is given',()=>{
+    const html=row(customer,{open:'admin'})
+    expect(html).toMatch(/<h3 tabindex="-1">Give admin access: Fictional Helper<\/h3>/i)
+    for(const text of ['private ID documents','approve verification','suspend users','change prices','confirm payments and refunds','cannot add or remove admins','edit verified contact details','signed out','email and password, not Google','Recover password','two-step login','Account help'])expect(html).toContain(text)
+    expect(html).toContain('Reason (kept in the audit log, at least 10 characters)<textarea')
+    expect(html).toMatch(/Your own password<input[^>]*type="password"/)
+    expect(html).toMatch(/autocomplete="current-password"/i)
+    expect(html).toMatch(/maxlength="72"/i)
+    expect(html).toMatch(/<button disabled="">Give admin access now<\/button>/)
+    expect(html).toContain('>Cancel</button>')
+    expect(html).not.toContain('role="alert"')
+  })
+
+  it('asks for a verified email before access can be given',()=>{
+    const html=row({...customer,email_verified:false},{open:'admin'})
+    expect(html).toMatch(/role="alert"[^>]*>[^<]*verify their email first/)
+    expect(html).toMatch(/<button disabled="">Give admin access now<\/button>/)
+  })
+
+  it('explains what happens when access is removed',()=>{
+    const html=row({...admin,email_verified:false},{open:'admin'})
+    expect(html).toContain('Remove admin access: Fictional Helper')
+    for(const text of ['signed out everywhere at once','two-step login is cleared','normal account keeps working','recovery codes','forget their password','Recover password'])expect(html).toContain(text)
+    expect(html).toMatch(/<button disabled="">Remove admin access now<\/button>/)
+    expect(html).not.toContain('role="alert"')
+  })
+
+  const submit=async(item:typeof person,answer:()=>Promise<unknown>)=>{
+    const calls={fetcher:vi.fn((_path:string,_init:RequestInit)=>answer()),onSaved:vi.fn(),setError:vi.fn(),setPassword:vi.fn()}
+    const done=await submitAdminAccess(item,{reason:'  Helps on office days  ',password:' own password '},calls)
+    return {...calls,done}
+  }
+  it('sends the trimmed reason and the exact password, then says what changed',async()=>{
+    const given=await submit(customer,async()=>({id:'u1',roles:['admin','customer']}))
+    expect(given.fetcher).toHaveBeenCalledWith('/admin/users/u1/admin-access',{method:'POST',body:JSON.stringify({access:'grant',reason:'Helps on office days',password:' own password '})})
+    expect(given.done).toBe(true)
+    expect(given.onSaved).toHaveBeenCalledWith('Fictional Helper is now an admin. They must sign in again with their email and password.')
+    const removed=await submit(admin,async()=>({id:'u1',roles:['customer']}))
+    expect(JSON.parse(String(removed.fetcher.mock.calls[0][1].body)).access).toBe('remove')
+    expect(removed.onSaved).toHaveBeenCalledWith('Fictional Helper is no longer an admin and is signed out everywhere.')
+  })
+  it('clears the password and shows the reason after a failed attempt',async()=>{
+    const failed=await submit(customer,()=>Promise.reject(new Error('Fictional refusal')))
+    expect(failed.done).toBe(false)
+    expect(failed.setPassword).toHaveBeenCalledWith('')
+    expect(failed.setError).toHaveBeenLastCalledWith('Fictional refusal')
+    expect(failed.onSaved).not.toHaveBeenCalled()
+  })
 })

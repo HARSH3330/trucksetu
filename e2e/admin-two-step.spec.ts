@@ -132,8 +132,12 @@ async function enableByApi(page:Page,email:string):Promise<Secret>{
   const setup=await page.request.post(`${api}/auth/mfa/setup`,{headers:bearer,data:{password}});expect(setup.status()).toBe(200)
   const body=await setup.json(),secret:Secret={key:body.setup_key,recovery:body.recovery_codes,lastStep:currentStep()-2}
   // Spend the previous code, which the server still accepts, so the current one is free for the test.
+  // It stops being accepted when the next 30 seconds begin, so never send it just before that.
+  const second=()=>Date.now()/1000%30
+  while(second()>22)await new Promise(resolve=>setTimeout(resolve,250))
   secret.lastStep=currentStep()-1
-  const enable=await page.request.post(`${api}/auth/mfa/enable`,{headers:bearer,data:{code:totp(secret.key,secret.lastStep)}});expect(enable.status()).toBe(200)
+  const sentAt=second(),enable=await page.request.post(`${api}/auth/mfa/enable`,{headers:bearer,data:{code:totp(secret.key,secret.lastStep)}})
+  expect(enable.status(),`sent at second ${sentAt.toFixed(1)}, answered at ${second().toFixed(1)} of 30`).toBe(200)
   await page.context().clearCookies()
   return secret
 }

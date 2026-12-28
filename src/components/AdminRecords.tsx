@@ -3,7 +3,7 @@ import {apiFetch,ApiError} from '../lib/api'
 import './AdminRecords.css'
 
 type User={id:string;name:string;email:string;status:string;roles:string[];email_verified:boolean;mobile?:string|null;mobile_verified?:boolean;mobile_shared_count?:number;customer_kyc_status?:string|null;provider_kyc_status?:string|null}
-type RowMode='status'|'verification'
+type RowMode='status'|'verification'|'admin'
 type Booking={id:string;reference:string;customer_name:string;status:string;total_amount:string;provider_names?:string[];trip_statuses?:string[];driver_assigned?:boolean;open_disputes?:number;connection_fee?:{status:string;payment_status:string;contact_revealed:boolean}|null}
 type Requirement={id:string;reference:string;route:string;status:string;pickup_date:string;customer_name:string;bid_count:number;is_test:boolean}
 type Dispute={id:string;booking_id:string;booking_reference:string;booking_status:string;category:string;description:string;status:string;priority:string;raised_by_name:string|null;resolution:string|null;resolved_at:string|null;created_at:string;restores_booking_to:string|null}
@@ -27,6 +27,13 @@ export function recordsPath(tab:Tab,search:string,filters:Record<string,string>,
   return `/admin/${tab==='audit'?'audit-logs':tab}?${params}`
 }
 const privileged=(item:User)=>item.roles.some(role=>['admin','superadmin'].includes(role))
+/** What the site owner may do with this account's admin access. The server checks all of this again. */
+const adminAccessChange=(item:User):'grant'|'remove'|null=>{
+  if(item.roles.includes('superadmin'))return null
+  if(item.roles.includes('admin'))return 'remove'
+  // Admins approve trucks and drivers, so truck accounts could approve themselves.
+  return item.status==='active'&&!item.roles.some(role=>['provider','fleet_owner','driver'].includes(role))?'grant':null
+}
 
 const words=(value:string)=>value.replaceAll('_',' ')
 export function verificationSummary(item:User):string[]{
@@ -71,9 +78,57 @@ function VerificationForm({item,onClose,onSaved}:{item:User;onClose:()=>void;onS
   </form>
 }
 
+type AccessCalls={fetcher:(path:string,init:RequestInit)=>Promise<unknown>;onSaved:(message:string)=>void;setError:(message:string)=>void;setPassword:(value:string)=>void}
+export async function submitAdminAccess(item:User,{reason,password}:{reason:string;password:string},{fetcher,onSaved,setError,setPassword}:AccessCalls):Promise<boolean>{
+  const access=adminAccessChange(item)
+  if(!access)return false
+  setError('')
+  try{await fetcher(`/admin/users/${item.id}/admin-access`,{method:'POST',body:JSON.stringify({access,reason:reason.trim(),password})})}
+  catch(failure){setPassword('');setError(failure instanceof Error?failure.message:'Admin access change failed');return false}
+  onSaved(access==='grant'?`${item.name} is now an admin. They must sign in again with their email and password.`:`${item.name} is no longer an admin and is signed out everywhere.`)
+  return true
+}
+
+/** Superadmin-only. The owner's own password is asked again so an unlocked screen is not enough. */
+function AdminAccessForm({item,onClose,onSaved}:{item:User;onClose:()=>void;onSaved:(message:string)=>void}){
+  const giving=adminAccessChange(item)==='grant',title=giving?'Give admin access':'Remove admin access'
+  const emailMissing=giving&&!item.email_verified
+  const [reason,setReason]=useState(''),[password,setPassword]=useState(''),[saving,setSaving]=useState(false),[error,setError]=useState('')
+  const heading=useRef<HTMLHeadingElement>(null),passwordInput=useRef<HTMLInputElement>(null)
+  useEffect(()=>heading.current?.focus(),[])
+  const blocked=saving||emailMissing||reason.trim().length<10||!password
+  async function save(event:React.FormEvent){
+    event.preventDefault();if(blocked)return
+    setSaving(true)
+    const done=await submitAdminAccess(item,{reason,password},{fetcher:apiFetch,onSaved,setError,setPassword})
+    setSaving(false)
+    // The password was cleared, so the button they pressed is now disabled.
+    if(!done)passwordInput.current?.focus()
+  }
+  return <form className="admin-status-form" onSubmit={save} onKeyDown={event=>{if(event.key==='Escape'&&!saving)onClose()}}>
+    <h3 ref={heading} tabIndex={-1}>{title}: {item.name}</h3>
+    {emailMissing&&<p role="alert" className="form-error">They must verify their email first. Then you can give admin access.</p>}
+    {giving?<ul>
+      <li>They can review private ID documents, approve verification, suspend users, change prices, and confirm payments and refunds.</li>
+      <li>They cannot add or remove admins or edit verified contact details.</li>
+      <li>They will be signed out. They must sign in again with their email and password, not Google.</li>
+      <li>If they only use Google, ask them to set a password before you continue: open Account help, then “Recover password”.</li>
+      <li>They should turn on two-step login in Account help straight away.</li>
+    </ul>:<ul>
+      <li>They are signed out everywhere at once and their two-step login is cleared. Their normal account keeps working.</li>
+      <li>If they lose their phone and recovery codes, or forget their password, this is how they start over: remove access, then give it again. If they forgot their password, they must set a new one after you remove access and before you give it back: open Account help, then “Recover password”.</li>
+    </ul>}
+    <label>Reason (kept in the audit log, at least 10 characters)<textarea required minLength={10} maxLength={2000} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+    <label>Your own password<input ref={passwordInput} type="password" autoComplete="current-password" required maxLength={72} value={password} onChange={event=>setPassword(event.target.value)}/></label>
+    {error&&<p role="alert" className="form-error">{error}</p>}
+    <div className="admin-actions"><button disabled={blocked}>{saving?'Saving…':`${title} now`}</button><button type="button" className="secondary" disabled={saving} onClick={onClose}>Cancel</button></div>
+  </form>
+}
+
 /** One account; forms open inside the row so the admin sees them where they clicked. */
 export function UserRow({item,open,busy,onOpen,onClose,onSaved,onDriverReview,superadmin=false}:{item:User;open:boolean|RowMode;busy:boolean;onOpen:(mode?:RowMode)=>void;onClose:()=>void;onSaved:(message:string)=>void;onDriverReview?:()=>void;superadmin?:boolean}){
   const statusOpen=open===true||open==='status'
+  const accessChange=superadmin?adminAccessChange(item):null
   const [decision,setDecision]=useState<'active'|'suspended'>(item.status==='active'?'suspended':'active'),[reason,setReason]=useState(''),[saving,setSaving]=useState(false),[error,setError]=useState('')
   const heading=useRef<HTMLHeadingElement>(null)
   useEffect(()=>{if(statusOpen){setDecision(item.status==='active'?'suspended':'active');setReason('');setError('');heading.current?.focus()}},[statusOpen,item.status])
@@ -86,12 +141,14 @@ export function UserRow({item,open,busy,onOpen,onClose,onSaved,onDriverReview,su
   }
   return <article className="admin-record">
     <div><b>{item.name}</b><small>{item.email} · {item.roles.join(', ')} · {item.status}</small><small className="admin-verification-line">{verificationSummary(item).join(' · ')}</small></div>
-    {privileged(item)?<small className="admin-note">Admin accounts are managed separately.</small>:<div className="admin-actions">
+    {privileged(item)?accessChange?!open&&<div className="admin-actions"><button className="secondary" disabled={busy} onClick={()=>onOpen('admin')}>Remove admin access</button></div>:<small className="admin-note">Admin accounts are managed separately.</small>:<div className="admin-actions">
       {!open&&<button className="secondary" disabled={busy} onClick={()=>onOpen('status')}>Change account status</button>}
       {!open&&superadmin&&<button className="secondary" disabled={busy} onClick={()=>onOpen('verification')}>Edit verification</button>}
+      {!open&&accessChange&&<button className="secondary" disabled={busy} onClick={()=>onOpen('admin')}>Give admin access</button>}
       {onDriverReview&&item.roles.includes('driver')&&<button className="secondary" disabled={busy||item.status!=='active'} onClick={onDriverReview}>Review driver reactivation</button>}
     </div>}
     {open==='verification'&&superadmin&&!privileged(item)&&<VerificationForm item={item} onClose={onClose} onSaved={onSaved}/>}
+    {open==='admin'&&accessChange&&<AdminAccessForm item={item} onClose={onClose} onSaved={onSaved}/>}
     {statusOpen&&!privileged(item)&&<form className="admin-status-form" onSubmit={save} onKeyDown={event=>{if(event.key==='Escape'&&!saving)onClose()}}>
       <h3 ref={heading} tabIndex={-1}>Change status: {item.name}</h3>
       <label>New status<select value={decision} onChange={event=>setDecision(event.target.value as 'active'|'suspended')}><option value="suspended">Suspend</option><option value="active">Reactivate account only</option></select></label>

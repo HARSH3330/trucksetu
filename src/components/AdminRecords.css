@@ -13,6 +13,7 @@
 .admin-status-form{grid-column:1/-1;display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:8px;background:#fafcfb}
 .admin-status-form h3{margin:0;font-size:16px}
 .admin-status-form p{margin:0}
+.admin-status-form ul{margin:0;padding-left:20px;display:grid;gap:6px}
 .admin-status-form label{display:grid;gap:4px}
 .admin-status-form textarea{min-height:80px}
 @media(max-width:640px){.admin-record{grid-template-columns:1fr}.admin-note{text-align:left}}

@@ -52,7 +52,9 @@ async def test_suspended_provider_can_enter_resubmission_but_not_direct_approval
     result = await review(item.id, ReviewInput(decision='resubmit_required', reason='Re-upload for a fresh manual review'), actor, db, storage)
     assert result['status'] == 'resubmit_required'
     assert provider.kyc_status == 'resubmit_required' and provider.active is True
-    db.add.assert_called_once()
+    history, audit = (call.args[0] for call in db.add.call_args_list)
+    assert history.new_status == 'resubmit_required'
+    assert audit.action == 'kyc.reviewed' and audit.actor_id == actor.id and audit.before == {'status': 'suspended'}
 
 
 @pytest.mark.asyncio

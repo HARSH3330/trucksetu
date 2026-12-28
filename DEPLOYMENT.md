@@ -128,6 +128,36 @@ App codes stop working and code entry returns 503. Restore the old key if you ha
 - **`X-Forwarded-For`:** the limiter trusts the first address in this header. The host must overwrite whatever the visitor sends, or the address limits can be avoided.
 - **Uptime:** the API cannot report its own outage. Point an outside monitor at `/health/ready` and alert on anything other than 200.
 
+## Giving another person admin access
+
+Each administrator uses their own account. Nobody needs the owner's password or two-step code. This change has no database migration.
+
+The owner (`superadmin`) opens **Control centre > Operational records > Users**, finds the person and chooses **Give admin access** or **Remove admin access**. Both need a reason of at least 10 characters and the owner's own password. Neither can create or change a superadmin.
+
+Before giving access, check that the account:
+
+- is active, with a verified email;
+- is not a truck owner or driver account, because admins approve trucks and drivers;
+- has a password its owner knows. Administrators cannot sign in with Google or use **Recover password**, so an account that has only used Google is refused until that person sets a password through **Account help > Recover password**.
+
+Recommended, but the owner decides: set `ADMIN_MFA_REQUIRED=true` before giving a second person access. Follow the release order above first, because the setting applies to the owner too. The new administrator is then taken to two-step setup at their first sign-in.
+
+Giving or removing access ends all of that person's sessions, so they must sign in again. Removing it also deletes their two-step login; their normal customer account keeps working. With SMTP configured, both people are emailed.
+
+The audit log records `admin.access_given`, `admin.access_removed` and `admin.access_password_refused` (a wrong owner password).
+
+### An administrator lost their phone or password
+
+1. The owner removes their admin access. This also clears two-step login.
+2. If they forgot the password, they reset it through **Account help > Recover password**. This needs SMTP and works only after step 1.
+3. The owner gives access again, and they set up two-step login on the new phone.
+
+If the owner is the one locked out, use the lost-phone steps above.
+
+### Rollback
+
+Going back to an earlier version removes the buttons but leaves existing admin roles in place. If someone should not keep access, remove it before rolling back.
+
 ## Private KYC storage
 
 Use a private S3 bucket with public access blocked, object encryption enabled, versioning, access logging and a restricted application identity. Upload and download links expire after 10 and 5 minutes respectively. The API checks the object size, declared type and file signature before registering a document. Manual reviewers must accept every required, unexpired document before verification. Add bucket malware scanning and quarantine before expanding beyond the closed pilot.

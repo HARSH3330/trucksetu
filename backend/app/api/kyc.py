@@ -211,6 +211,7 @@ async def review(application_id: uuid.UUID, payload: ReviewInput, admin: Annotat
             document.status = payload.document_decisions[document.document_type]
             document.rejection_reason = payload.reason if document.status == "rejected" else None
     db.add(KYCReviewEvent(application_id=item.id, actor_id=admin.id, previous_status=previous, new_status=payload.decision, reason=payload.reason, document_decisions=payload.document_decisions))
+    db.add(AuditLog(actor_id=admin.id, action="kyc.reviewed", entity_type="kyc_application", entity_id=item.id, before={"status": previous}, after={"status": payload.decision, "reason": payload.reason}))
     return view(item, provider)
 
 

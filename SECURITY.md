@@ -17,6 +17,8 @@
 - Optional Sentry alerts for API errors, limited to error type, code location, route template, method, request ID, database error code, environment and release. Exception text, request data and user details are not sent
 - Security emails to the affected administrator, when SMTP is configured, for two-step login changes, recovery-code use, five wrong codes, admin recovery and repeated failed sign-ins. They are sent after the reply, and failed sends are audited
 - Audit entries for wrong two-step codes at sign-in or when turning it off, and for wrong passwords when setting it up or turning it off
+- Only a superadmin can give or remove the `admin` role, on an existing account and after re-entering their own password. To receive it, the account must be active, have a verified email and not be a truck owner or driver. Superadmin accounts cannot be created or changed this way
+- Giving or removing admin access ends that person's refresh sessions and access tokens; removing it also deletes their two-step login. Both actions and wrong owner passwords are audited, and both people are emailed when SMTP is configured
 
 These controls are in the code. Whether they are active depends on the release and settings; see `DEPLOYMENT.md`.
 
