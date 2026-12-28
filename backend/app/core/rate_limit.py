@@ -7,6 +7,7 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request, status
 
+from app.core import alerts
 from app.core.config import settings
 from app.core.redis import get_redis_pool
 
@@ -38,6 +39,44 @@ async def _fallback_count(key: str, window_seconds: int) -> tuple[int, int]:
         return len(events), retry_after
 
 
+async def _redis_required(request: Request, exc: Exception) -> HTTPException:
+    """Required Redis is down, which stops sign-in: tell the operator as well as the caller."""
+    route = request.scope.get("route")
+    await alerts.report(exc, request_id=getattr(request.state, "request_id", "unknown"), method=request.method, route=getattr(route, "path", "unknown"))
+    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Abuse protection is temporarily unavailable")
+
+
+async def _spend(request: Request, key: str, window_seconds: int, *, amount: int) -> tuple[int, int]:
+    """Add to a counter, or only read it when amount is 0. Returns the count and seconds until it resets."""
+    try:
+        redis = await get_redis_pool()
+        if amount:
+            count, ttl = await redis.eval(_SCRIPT, 1, key, window_seconds)
+        else:
+            count, ttl = await redis.get(key) or 0, await redis.ttl(key)
+        return int(count), max(1, int(ttl))
+    except Exception as exc:
+        if settings.REDIS_REQUIRED:
+            raise await _redis_required(request, exc) from exc
+    if amount:
+        return await _fallback_count(key, window_seconds)
+    now = time.monotonic()
+    async with _fallback_lock:
+        live = [event for event in _fallback.get(key, ()) if event > now - window_seconds]
+        return len(live), max(1, round(window_seconds - (now - live[0]))) if live else 1
+
+
+async def refuse_after_failures(request: Request, scope: str, limit: int, window_seconds: int) -> None:
+    """Refuse an address that has already failed too often. Successful requests are never counted."""
+    count, retry_after = await _spend(request, f"transivox:rate:{scope}:{_client_key(request, None)}", window_seconds, amount=0)
+    if count >= limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Please try again later.", headers={"Retry-After": str(retry_after)})
+
+
+async def record_failure(request: Request, scope: str, window_seconds: int) -> None:
+    await _spend(request, f"transivox:rate:{scope}:{_client_key(request, None)}", window_seconds, amount=1)
+
+
 async def enforce_rate_limit(
     request: Request,
     scope: str,
@@ -52,7 +91,7 @@ async def enforce_rate_limit(
         count, retry_after = int(count), max(1, int(ttl))
     except Exception as exc:
         if settings.REDIS_REQUIRED:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Abuse protection is temporarily unavailable") from exc
+            raise await _redis_required(request, exc) from exc
         count, retry_after = await _fallback_count(key, window_seconds)
     if count > limit:
         raise HTTPException(

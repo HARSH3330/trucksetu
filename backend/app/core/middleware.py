@@ -10,6 +10,7 @@ from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
 
+from app.core import alerts
 from app.core.config import settings
 
 logger=logging.getLogger("transivox.http")
@@ -60,6 +61,8 @@ class OperationsMiddleware(BaseHTTPMiddleware):
                 # private document URLs. Do not log their text or re-raise into
                 # the server's traceback logger; retain safe correlation instead.
                 logger.error(json.dumps({"event":"request_error","request_id":request_id,"path":request.url.path,"exception_type":type(exc).__name__}))
+                route=request.scope.get("route")
+                await alerts.report(exc,request_id=request_id,method=request.method,route=getattr(route,"path","unknown"))
                 response=JSONResponse(status_code=500,content={"detail":"The request could not be completed. Contact support with the request ID.","request_id":request_id})
             duration=round((time.perf_counter()-started)*1000,2)
             logger.info(json.dumps({"event":"http_request","request_id":request_id,"method":request.method,"path":request.url.path,"status":response.status_code,"duration_ms":duration}))

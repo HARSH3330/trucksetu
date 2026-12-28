@@ -15,9 +15,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import auth
 from app.core import database
+from app.core.config import settings
 from app.core.security import get_password_hash, hash_otp
 from app.main import app
 from app.models import AccountVerification, User, UserRole
+from app.services import login_guard
 from e2e_database import safe_database_url
 
 
@@ -26,7 +28,8 @@ def test_rejected_login_and_email_attempts_persist_across_request_rollback(monke
         raw=safe_database_url()
         url=raw.replace('postgresql://','postgresql+psycopg://',1).replace('postgres://','postgresql+psycopg://',1)
         engine=create_async_engine(url)
-        monkeypatch.setattr(auth,'enforce_rate_limit',AsyncMock()) # external Redis only
+        for limiter in ('enforce_rate_limit','refuse_after_failures','record_failure'):
+            monkeypatch.setattr(auth,limiter,AsyncMock()) # external Redis only
         try:
             async with engine.connect() as connection:
                 outer=await connection.begin()
@@ -45,8 +48,22 @@ def test_rejected_login_and_email_attempts_persist_across_request_rollback(monke
                             assert result.status_code==401
                             async with factory() as reader:
                                 persisted=await reader.get(User,account_id)
-                                assert persisted.failed_login_attempts==expected
-                        assert (await client.post('/api/v1/auth/login',json={'email':email,'password':'FictionalOnly123!'})).status_code==423
+                                assert persisted.failed_login_attempts==expected and persisted.locked_until is None
+                        async with factory() as writer:
+                            (await writer.get(User,account_id)).failed_login_attempts=settings.LOGIN_ACCOUNT_FAILURE_LIMIT-1
+                            await writer.commit()
+                        last_wrong=await client.post('/api/v1/auth/login',json={'email':email,'password':'WrongFictional123!'})
+                        assert last_wrong.status_code==401
+                        async with factory() as reader:
+                            assert (await reader.get(User,account_id)).locked_until>datetime.now(UTC)
+                        # The pause blocks the correct password too, without revealing that it was correct.
+                        while_paused=await client.post('/api/v1/auth/login',json={'email':email,'password':'FictionalOnly123!'})
+                        assert while_paused.status_code==401
+                        assert while_paused.json()['detail']==last_wrong.json()['detail']==login_guard.FAILED
+                        async with factory() as writer:
+                            (await writer.get(User,account_id)).locked_until=datetime.now(UTC)-timedelta(seconds=1)
+                            await writer.commit()
+                        assert (await client.post('/api/v1/auth/login',json={'email':email,'password':'FictionalOnly123!'})).status_code==200
                         for expected in range(1,4):
                             assert (await client.post('/api/v1/auth/verify-email',json={'email':email,'code':'445566'})).status_code==400
                             async with factory() as reader:

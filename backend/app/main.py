@@ -18,13 +18,16 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError, Timeout
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
+from app.core import alerts
 from app.core.config import settings
 from app.core.redis import close_redis_pool
 from app.core.redis import get_redis_pool
 from app.core.rate_limit import enforce_rate_limit
 from app.core.database import dispose_engine, get_engine
 from app.core.middleware import OperationsMiddleware
+from app.services.admin_mfa import available as two_step_login_available
 from app.services.notification_email import EmailDispatchMiddleware
+from app.services.security_email import SecurityNoticeMiddleware
 from app.domain import TripStatus, VehicleOption, ensure_trip_transition, recommend_vehicle
 from app.api.requests import router as customer_marketplace_router
 from app.api.quotes import router as quotation_router
@@ -39,6 +42,7 @@ from app.api.notification_emails import router as notification_email_router
 from app.api.ai import router as ai_router
 from app.api.operations import router as operations_router
 from app.api.auth import router as auth_router
+from app.api.admin_mfa import router as admin_mfa_router
 from app.api.cookie_sessions import router as cookie_session_router
 from app.api.kyc import router as kyc_router
 from app.api.pricing import router as pricing_router
@@ -60,6 +64,12 @@ async def lifespan(_: FastAPI):
 
 
 logger = logging.getLogger("transivox.readiness")
+alerts.start()
+if settings.ADMIN_MFA_REQUIRED and not two_step_login_available():
+    # Not fatal: customers must not lose the service over an administrator setting.
+    logger.error("ADMIN_MFA_REQUIRED is on but MFA_ENCRYPTION_KEY is missing or invalid: administrators cannot set up two-step login")
+
+
 def api_docs_urls(production: bool) -> dict[str, str | None]:
     # Interactive docs map every route; keep them out of production.
     if production:
@@ -70,6 +80,7 @@ def api_docs_urls(production: bool) -> dict[str, str | None]:
 app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, lifespan=lifespan, **api_docs_urls(settings.is_production))
 # Innermost, so endpoints run in its context and it sees which requests queued notification emails.
 app.add_middleware(EmailDispatchMiddleware)
+app.add_middleware(SecurityNoticeMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
@@ -95,6 +106,7 @@ app.include_router(notification_email_router)
 app.include_router(ai_router)
 app.include_router(operations_router)
 app.include_router(auth_router)
+app.include_router(admin_mfa_router)
 app.include_router(cookie_session_router)
 app.include_router(recovery_router)
 app.include_router(phone_verification_router)
@@ -147,6 +159,9 @@ async def database_availability_error(request: Request, exc: DBAPIError | PoolTi
         exc.__class__.__name__, sqlstate, getattr(request.state, "request_id", "unknown"),
         request.method, request.scope.get("route").path if request.scope.get("route") else "unknown",
     )
+    route = request.scope.get("route")
+    await alerts.report(exc, request_id=getattr(request.state, "request_id", "unknown"), method=request.method,
+                        route=getattr(route, "path", "unknown"), sqlstate=sqlstate)
     unavailable = isinstance(exc, (OperationalError, PoolTimeoutError)) or (
         isinstance(exc, DBAPIError) and exc.connection_invalidated
     )

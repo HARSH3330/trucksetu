@@ -15,14 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import acquire_idempotency_lock, get_db
-from app.core.rate_limit import enforce_rate_limit
-from app.core.security import create_access_token, create_refresh_token, generate_otp, get_password_hash, hash_otp, hash_token, token_hash_matches, verify_otp, verify_password, verify_token
+from app.core.rate_limit import enforce_rate_limit, record_failure, refuse_after_failures
+from app.core.security import create_access_token, create_mfa_challenge, create_refresh_token, generate_otp, get_password_hash, hash_otp, hash_token, token_hash_matches, verify_otp, verify_token
 from app.models import AccountVerification, AuditLog, RefreshSession, TermsAcceptance, User, UserRole
+from app.services import admin_mfa, login_guard
 from app.services.msg91_widget import typed_mobile
 from app.services.account_email import account_email_message
 from app.services.communications import ChannelProvider
 from app.services.dependencies import get_optional_account_email_delivery
 from app.services.google_identity import verify_google_credential
+from app.services.security_email import notify_admin
 
 from app.core.routing import AuthenticationFirstRoute
 
@@ -97,6 +99,8 @@ class BootstrapAdminInput(BaseModel):
 class RecoverAdminInput(BaseModel):
     email: EmailStr
     password: str = Field(min_length=14, max_length=72)
+    # Only for a lost phone with no recovery codes left. A forgotten password alone keeps two-step login on.
+    reset_mfa: bool = False
 
     @field_validator("password")
     @classmethod
@@ -110,12 +114,12 @@ def public_user(user: User) -> dict[str, object]:
     return {"id": str(user.id), "full_name": user.full_name, "email": user.email, "mobile": user.mobile, "mobile_verified":user.mobile_verified, "status": user.status, "email_verified": user.email_verified, "roles": [r.role for r in user.roles]}
 
 
-async def issue_session(user: User, request: Request, db: AsyncSession, family_id: str | None = None) -> dict[str, object]:
+async def issue_session(user: User, request: Request, db: AsyncSession, family_id: str | None = None, mfa_verified_at: datetime | None = None) -> dict[str, object]:
     jti, family = str(uuid.uuid4()), family_id or str(uuid.uuid4())
     refresh = create_refresh_token(str(user.id), jti, family)
-    db.add(RefreshSession(user_id=user.id, jti=jti, family_id=family, token_hash=hash_token(refresh), user_agent=request.headers.get("user-agent", "")[:300], ip_address=request.client.host if request.client else None, expires_at=datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)))
+    db.add(RefreshSession(user_id=user.id, jti=jti, family_id=family, token_hash=hash_token(refresh), mfa_verified_at=mfa_verified_at, user_agent=request.headers.get("user-agent", "")[:300], ip_address=request.client.host if request.client else None, expires_at=datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)))
     roles = [r.role for r in user.roles]
-    return {"access_token": create_access_token({"sub": str(user.id), "roles": roles, "sv":int(user.auth_version or 0)}), "refresh_token": refresh, "token_type": "bearer", "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, "user": public_user(user)}
+    return {"access_token": create_access_token({"sub": str(user.id), "roles": roles, "sv":int(user.auth_version or 0), "mfa": mfa_verified_at is not None}), "refresh_token": refresh, "token_type": "bearer", "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, "user": public_user(user)}
 
 
 @router.post("/signup", status_code=status.HTTP_201_CREATED)
@@ -316,8 +320,8 @@ async def recover_admin(
     now = datetime.now(UTC)
     user.password_hash = get_password_hash(payload.password)
     user.auth_version=int(user.auth_version or 0)+1
-    user.failed_login_attempts = 0
-    user.locked_until = None
+    login_guard.clear_failures(user)
+    mfa_reset = payload.reset_mfa and await admin_mfa.remove(db, user.id)
     await db.execute(
         update(RefreshSession)
         .where(RefreshSession.user_id == user.id, RefreshSession.revoked_at.is_(None))
@@ -331,9 +335,14 @@ async def recover_admin(
         request_id=getattr(request.state, "request_id", None),
         ip_address=request.client.host if request.client else None,
     ))
+    if mfa_reset:
+        db.add(AuditLog(action="auth.mfa_reset", entity_type="user", entity_id=user.id, after={"source": "recovery_token"},
+                        request_id=getattr(request.state, "request_id", None), ip_address=request.client.host if request.client else None))
     await db.commit()
+    notify_admin(user, "password_recovered_mfa_reset" if mfa_reset else "password_recovered")
     return {
         "recovered": True,
+        "two_step_login_reset": mfa_reset,
         "email": email,
         "sessions_revoked": True,
         "next_step": "Sign in, then remove ADMIN_BOOTSTRAP_TOKEN and redeploy the API",
@@ -343,19 +352,29 @@ async def recover_admin(
 @router.post("/login")
 async def login(payload: LoginInput, request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
     await enforce_rate_limit(request, "login", settings.LOGIN_RATE_LIMIT, 900, payload.email)
+    await refuse_after_failures(request, "login-address", settings.LOGIN_ADDRESS_FAILURE_LIMIT, 900)
     user = await db.scalar(select(User).where(User.email == payload.email.lower()).with_for_update())
     now = datetime.now(UTC)
-    if not user or not verify_password(payload.password, user.password_hash):
-        if user:
-            user.failed_login_attempts += 1
-            if user.failed_login_attempts >= 5: user.locked_until = now + timedelta(minutes=15)
+    second_step = bool(user and admin_mfa.is_privileged(user) and await admin_mfa.active(db, user.id))
+    paused = bool(user and not second_step and user.locked_until and user.locked_until > now)
+    # Always do the password work, and give one answer for a wrong password, an unknown email and a paused account.
+    matches = login_guard.password_matches(user, payload.password)
+    if user is None or paused or not matches:
+        await record_failure(request, "login-address", 900)
+        if user is not None and not paused:
+            limit_reached = login_guard.register_failure(user, now, second_step=second_step)
             # Persist only the intended failure counter before get_db rolls back
             # the rejected request. The locked row serializes competing attempts.
             await db.commit()
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
-    if user.status != "active" or (user.locked_until and user.locked_until > now):
+            if limit_reached and admin_mfa.is_privileged(user):
+                notify_admin(user, "failed_sign_ins")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, login_guard.FAILED)
+    if user.status != "active":
         raise HTTPException(status.HTTP_423_LOCKED, "Account is temporarily unavailable")
-    user.failed_login_attempts = 0; user.locked_until = None; user.last_login_at = now
+    login_guard.clear_failures(user)
+    if second_step:
+        return {"status": "mfa_required", "challenge": create_mfa_challenge(str(user.id), int(user.auth_version or 0))}
+    user.last_login_at = now
     return await issue_session(user, request, db)
 
 
@@ -365,6 +384,9 @@ async def refresh(payload: RefreshInput, request: Request, db: AsyncSession = De
     try: claims = verify_token(payload.refresh_token, "refresh")
     except JWTError as exc: raise HTTPException(401, "Invalid refresh token") from exc
     await acquire_idempotency_lock(db, f"refresh-family:{claims.get('family')}")
+    # Lock the person before the session, the same order as every "end all sessions" action, so those
+    # actions can neither miss a session created here nor deadlock with it.
+    await db.execute(select(User.id).where(User.id == uuid.UUID(claims["sub"])).with_for_update())
     session = await db.scalar(select(RefreshSession).where(RefreshSession.jti == claims.get("jti")).with_for_update())
     now = datetime.now(UTC)
     claims_match = bool(session and claims.get("sub") == str(session.user_id) and claims.get("family") == session.family_id)
@@ -376,8 +398,10 @@ async def refresh(payload: RefreshInput, request: Request, db: AsyncSession = De
         raise HTTPException(401, "Your session has ended. Please sign in again.")
     user = await db.get(User, session.user_id)
     if not user or user.status != "active": raise HTTPException(401, "Account is unavailable")
+    if session.mfa_verified_at is None and admin_mfa.is_privileged(user) and await admin_mfa.active(db, user.id):
+        raise HTTPException(401, "Your session has ended. Please sign in again.")
     session.revoked_at = now
-    result = await issue_session(user, request, db, session.family_id)
+    result = await issue_session(user, request, db, session.family_id, session.mfa_verified_at)
     session.replaced_by_jti = verify_token(str(result["refresh_token"]), "refresh")["jti"]
     return result
 
@@ -397,13 +421,16 @@ async def verify_email(payload: VerifyInput, request: Request, db: AsyncSession 
     return {"verified": True}
 
 
-async def current_user(token: Annotated[str, Depends(oauth2_scheme)], db: AsyncSession = Depends(get_db)) -> User:
+async def current_user(request: Request, token: Annotated[str, Depends(oauth2_scheme)], db: AsyncSession = Depends(get_db)) -> User:
     try: claims = verify_token(token, "access"); user_id = uuid.UUID(claims["sub"])
     except (JWTError, KeyError, ValueError) as exc: raise HTTPException(401, "Invalid access token", headers={"WWW-Authenticate": "Bearer"}) from exc
     user = await db.get(User, user_id)
     if not user or user.status != "active": raise HTTPException(401, "Account is unavailable")
     if claims.get('sv',0) != int(getattr(user,'auth_version',0) or 0):
         raise HTTPException(401, 'Your session has ended. Please sign in again.')
+    # Checked here, not only in require_roles: many endpoints test for the admin role themselves.
+    if admin_mfa.needs_second_step(user, claims, request.scope["path"]):
+        raise HTTPException(403, admin_mfa.SETUP_REQUIRED)
     return user
 
 
@@ -434,4 +461,8 @@ async def logout(payload: RefreshInput, db: AsyncSession = Depends(get_db)) -> N
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 async def logout_all(user: Annotated[User, Depends(current_user)], db: AsyncSession = Depends(get_db)) -> None:
-    await db.execute(update(RefreshSession).where(RefreshSession.user_id == user.id, RefreshSession.revoked_at.is_(None)).values(revoked_at=datetime.now(UTC)))
+    record = await db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    if record is not None:
+        await admin_mfa.end_sessions(db, record)
+    # Commit before replying: never report sessions ended unless they were.
+    await db.commit()

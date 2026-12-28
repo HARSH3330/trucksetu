@@ -2,14 +2,16 @@ import React,{useState} from 'react'
 import {X} from 'lucide-react'
 import {apiFetch,publicFetch} from '../lib/api'
 import {useDialog} from '../lib/useDialog'
+import AdminTwoStep from './AdminTwoStep'
 import PhoneVerification from './PhoneVerification'
 import FormatHint from './FormatHint'
 import {FORMATS} from '../lib/field-formats'
 
-type Mode='request-reset'|'reset'|'verify'|'mobile'
+export type AccountMode='request-reset'|'reset'|'verify'|'mobile'|'two-step'
+type Mode=AccountMode
 /** The app reloads the signed-in account when this dialog closes, so nobody needs to sign in again. */
 export const emailVerifiedMessage=(signedIn:boolean)=>signedIn?'Email verified. Your account is updated; you can close this window.':'Email verified. Sign in to continue.'
-export default function AccountSecurity({close,initialEmail='',initialMode='request-reset',initialToken='',initialCode='',signedIn=false,verifiedEmail=null}:{close:()=>void;initialEmail?:string;initialMode?:Mode;initialToken?:string;initialCode?:string;signedIn?:boolean;verifiedEmail?:string|null}){
+export default function AccountSecurity({close,initialEmail='',initialMode='request-reset',initialToken='',initialCode='',signedIn=false,verifiedEmail=null,admin=false,onSignedOut=()=>{}}:{close:()=>void;initialEmail?:string;initialMode?:Mode;initialToken?:string;initialCode?:string;signedIn?:boolean;verifiedEmail?:string|null;admin?:boolean;onSignedOut?:(message:string)=>void}){
   const dialog=useDialog(close)
   const [mode,setMode]=useState<Mode>(initialMode)
   const [email,setEmail]=useState(initialEmail),[token,setToken]=useState(initialToken),[password,setPassword]=useState(''),[code,setCode]=useState(initialCode)
@@ -41,9 +43,9 @@ export default function AccountSecurity({close,initialEmail='',initialMode='requ
   function switchMode(next:Mode){setMode(next);setToken('');setPassword('');setCode('');setError('');setMessage('')}
   return <div className="overlay"><div ref={dialog} className="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="account-security-title" tabIndex={-1}>
     <button className="modal-close" onClick={close} aria-label="Close account help"><X/></button>
-    <div className="wizard-head"><small>ACCOUNT SECURITY</small><h2 id="account-security-title">Account recovery & verification</h2><p>Recover access, verify your email or update your trip contact.</p></div>
-    <div className="auth-tabs"><button disabled={busy} onClick={()=>switchMode('request-reset')}>Recover password</button><button disabled={busy} onClick={()=>switchMode('verify')}>{signedIn?'Verify email or phone':'Verify email'}</button>{signedIn&&<button disabled={busy} onClick={()=>switchMode('mobile')}>Trip contact</button>}</div>
-    <form className="auth-form" onSubmit={submit}>
+    <div className="wizard-head"><small>ACCOUNT SECURITY</small><h2 id="account-security-title">{mode==='two-step'?'Two-step login':'Account recovery & verification'}</h2><p>{mode==='two-step'?'Protect your administrator account with a second step at sign-in.':'Recover access, verify your email or update your trip contact.'}</p></div>
+    <div className="auth-tabs"><button disabled={busy} onClick={()=>switchMode('request-reset')}>Recover password</button><button disabled={busy} onClick={()=>switchMode('verify')}>{signedIn?'Verify email or phone':'Verify email'}</button>{signedIn&&<button disabled={busy} onClick={()=>switchMode('mobile')}>Trip contact</button>}{signedIn&&admin&&<button disabled={busy} onClick={()=>switchMode('two-step')}>Two-step login</button>}</div>
+    {mode==='two-step'&&signedIn&&admin?<AdminTwoStep onSignedOut={onSignedOut}/>:<form className="auth-form" onSubmit={submit}>
       {mode!=='mobile'&&<label>Email address<input type="email" required maxLength={254} value={email} onChange={event=>setEmail(event.target.value)}/></label>}
       {mode==='mobile'&&signedIn&&<><label>Mobile for trip OTP<input type="tel" required pattern="\+?[0-9]{10,15}" maxLength={16} aria-describedby="otp-mobile-format" value={mobile} onChange={event=>setMobile(event.target.value)}/><FormatHint id="otp-mobile-format" format={FORMATS.otpMobile} value={mobile}/></label><label>Current password<input type="password" autoComplete="current-password" required maxLength={72} value={password} onChange={event=>setPassword(event.target.value)}/></label></>}
       {mode==='mobile'&&!signedIn&&<p role="alert">Sign in before changing your trip contact.</p>}
@@ -53,7 +55,7 @@ export default function AccountSecurity({close,initialEmail='',initialMode='requ
       {error&&<div className="form-error" role="alert">{error}</div>}{message&&<p role="status">{message}</p>}
       {!alreadyVerified&&<button className="auth-submit" disabled={busy||(mode==='mobile'&&!signedIn)}>{busy?'Please wait…':mode==='mobile'?'Save trip contact':mode==='request-reset'?'Request recovery email':mode==='reset'?'Set new password':'Verify email code'}</button>}
       {mode==='reset'&&<button type="button" disabled={busy} onClick={()=>switchMode('request-reset')}>Request another recovery email</button>}
-    </form>
+    </form>}
     {mode==='mobile'&&signedIn&&<PhoneVerification key={phoneRevision}/>}
     {mode==='verify'&&signedIn&&<div className="verify-alternative"><p><b>Or verify your phone by SMS.</b> One verified email or phone is enough to publish requirements.</p><PhoneVerification key={phoneRevision}/></div>}
   </div></div>

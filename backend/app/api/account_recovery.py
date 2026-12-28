@@ -16,6 +16,7 @@ from app.core.rate_limit import enforce_rate_limit
 from app.core.routing import AuthenticationFirstRoute
 from app.core.security import generate_otp,get_password_hash,hash_otp,hash_token,token_hash_matches,verify_password
 from app.models import AccountVerification,AuditLog,RefreshSession,User
+from app.services import login_guard
 from app.services.account_email import account_email_message
 from app.services.communications import ChannelProvider
 from app.services.dependencies import get_account_email_delivery
@@ -121,7 +122,7 @@ async def confirm_reset(payload:PasswordResetInput,request:Request,db:AsyncSessi
     item.used_at=now
     user.password_hash=get_password_hash(payload.password)
     user.auth_version=(user.auth_version or 0)+1
-    user.failed_login_attempts=0;user.locked_until=None
+    login_guard.clear_failures(user)
     await db.execute(update(RefreshSession).where(RefreshSession.user_id==user.id,RefreshSession.revoked_at.is_(None)).values(revoked_at=now))
     db.add(AuditLog(actor_id=user.id,action='auth.password_reset',entity_type='user',entity_id=user.id,after={'sessions_revoked':True}))
     await db.commit()

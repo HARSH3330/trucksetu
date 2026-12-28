@@ -51,13 +51,14 @@ export default function LiveAdmin({openKyc,openVehicles,openOperations,superadmi
   const [health,setHealth]=useState<Health|null>(null)
   const [funnel,setFunnel]=useState<Funnel|null>(null)
   const [state,setState]=useState<'loading'|'ready'|'forbidden'|'error'>('loading')
+  const [needsTwoStep,setNeedsTwoStep]=useState(false)
   const [records,setRecords]=useState<{tab:RecordsTab;key:number}>({tab:'users',key:0})
   // Disputes are reviewed in the records list, which can resolve them; the trust centre is the participant view.
   function openDisputes(){setRecords(current=>({tab:'disputes',key:current.key+1}));requestAnimationFrame(()=>document.getElementById('admin-records')?.scrollIntoView({behavior:'smooth',block:'start'}))}
   // The inbox is always rendered once the console is ready, so scroll straight away (animation frames can be skipped in background tabs).
   // Focus first: a focus() call after starting a smooth scroll cancels the scroll in Chromium.
   function openSupportInbox(){document.getElementById('admin-support-title')?.focus({preventScroll:true});document.getElementById('admin-support')?.scrollIntoView({behavior:'smooth',block:'start'})}
-  function load(){setState('loading');Promise.all([apiFetch<Health>('/admin/marketplace-health'),apiFetch<Funnel>('/admin/analytics/funnel')]).then(([a,b])=>{setHealth(a);setFunnel(b);setState('ready')}).catch(error=>setState(error instanceof ApiError&&[401,403].includes(error.status)?'forbidden':'error'))}
+  function load(){setState('loading');Promise.all([apiFetch<Health>('/admin/marketplace-health'),apiFetch<Funnel>('/admin/analytics/funnel')]).then(([a,b])=>{setHealth(a);setFunnel(b);setState('ready')}).catch(error=>{setNeedsTwoStep(error instanceof ApiError&&error.message.includes('two-step login'));setState(error instanceof ApiError&&[401,403].includes(error.status)?'forbidden':'error')})}
   useEffect(load,[])
   // Support notifications link here; scroll to the inbox once the console has rendered.
   useEffect(()=>{
@@ -68,7 +69,7 @@ export default function LiveAdmin({openKyc,openVehicles,openOperations,superadmi
     return()=>window.removeEventListener(OPEN_ADMIN_SUPPORT_EVENT,requested)
   },[state])
   if(state==='loading')return <main className="page"><div className="empty-state">Loading marketplace operations…</div></main>
-  if(state==='forbidden')return <main className="page"><div className="empty-state"><b>Administrator access required</b><p>This area is not available to customer or provider accounts.</p></div></main>
+  if(state==='forbidden')return <main className="page"><div className="empty-state"><b>{needsTwoStep?'Set up two-step login first':'Administrator access required'}</b><p>{needsTwoStep?'Open Account help, then Two-step login. Admin tools work once it is on.':'This area is not available to customer or provider accounts.'}</p></div></main>
   if(state==='error'||!health||!funnel)return <main className="page"><div className="empty-state"><b>Operations unavailable</b><button onClick={load}>Retry</button></div></main>
   const max=Math.max(1,...funnel.funnel.map(item=>item.count))
   return <main className="page admin-page">

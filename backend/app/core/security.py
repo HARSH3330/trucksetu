@@ -11,6 +11,7 @@ from typing import Any
 import jwt
 from jwt import PyJWTError as JWTError
 from passlib.context import CryptContext
+from passlib.exc import PasswordValueError
 
 from app.core.config import settings
 
@@ -23,7 +24,10 @@ def get_password_hash(password: str) -> str:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return pwd_context.verify(plain_password, hashed_password)
+    except (PasswordValueError, UnicodeEncodeError):  # a NUL or broken character can never be in a stored password
+        return False
 
 
 # ── OTP ──────────────────────────────────────────────────────────────────────
@@ -59,6 +63,12 @@ def create_refresh_token(user_id: str, jti: str | None = None, family_id: str | 
     expire = datetime.now(UTC) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     to_encode = {"sub": user_id, "jti": jti or str(uuid.uuid4()), "family": family_id or str(uuid.uuid4()), "exp": expire, "iat": datetime.now(UTC), "type": "refresh", "iss": settings.JWT_ISSUER, "aud": settings.JWT_AUDIENCE}
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def create_mfa_challenge(user_id: str, auth_version: int) -> str:
+    """Proof that the password step passed. Its own token type, so it is never accepted as a session."""
+    now = datetime.now(UTC)
+    return jwt.encode({"sub": user_id, "sv": auth_version, "jti": str(uuid.uuid4()), "iat": now, "exp": now + timedelta(minutes=5), "type": "mfa", "iss": settings.JWT_ISSUER, "aud": settings.JWT_AUDIENCE}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
 def hash_token(token: str) -> str:

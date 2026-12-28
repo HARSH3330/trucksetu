@@ -56,6 +56,78 @@ python -m alembic -c alembic.ini upgrade head
 
 Do not run Alembic during application startup or from every serverless instance. Before release, run `scripts/check-migrations.ps1` to verify that the history has one head and a clean PostgreSQL upgrade compiles without connecting to the configured database. Create a Neon restore point or branch before upgrading an existing environment.
 
+## Admin two-step login, sign-in limits and error alerts
+
+API settings:
+
+| Setting | Use |
+|---|---|
+| `MFA_ENCRYPTION_KEY` | Encrypts authenticator secrets. Keep it separate from `SECRET_KEY` and store a safe copy. Setup is refused without it. |
+| `ADMIN_MFA_REQUIRED` | Default `false`. `true` blocks admin tools until the session has passed two-step login. |
+| `LOGIN_ACCOUNT_FAILURE_LIMIT` | Default 50 wrong passwords on one account in an hour, then a 15-minute pause. |
+| `LOGIN_ADDRESS_FAILURE_LIMIT` | Default 100 failed sign-ins from one address in 15 minutes. |
+| `SENTRY_DSN` | Turns on API error alerts. Empty means off. Have the Privacy page reviewed before using it in production. |
+
+Generate the key once and paste it straight into the host's secret settings:
+
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Security emails also need the SMTP settings. They are sent after the API replies; failed sends are audited.
+
+With `ADMIN_MFA_REQUIRED=true` and a missing or invalid key, the API still starts but logs an error. Administrators without two-step login are then blocked and cannot set it up. Fix the key, or set `ADMIN_MFA_REQUIRED=false`.
+
+### Release order
+
+1. Create a Neon backup branch, then run migration `20261227_39`. It only adds two tables and two empty columns. The new API needs it, so run it first. Start the transaction with `SET LOCAL lock_timeout='3s';` so it cannot hold up sign-ins behind a busy `users` table; if it times out, nothing has changed, so run it again.
+2. Set `MFA_ENCRYPTION_KEY`, `ADMIN_MFA_REQUIRED=false` and, if used, `SENTRY_DSN`.
+3. Release the API, then the website.
+4. Immediately after release, the owner sets up two-step login. Until then, anyone with the admin password could enrol their own phone. The owner saves the recovery codes away from the phone, then signs in again with an app code.
+5. The owner signs out and signs in once with a recovery code. That code is then used up.
+6. Only then set `ADMIN_MFA_REQUIRED=true` and redeploy the API.
+
+If you ever change a role directly in SQL, raise that user's `auth_version` by 1 in the same transaction. This ends their existing sessions.
+
+### Wrong codes
+
+At sign-in or when turning two-step login off, five wrong codes pause app codes for 15 minutes and email the administrator. Recovery codes still work during the pause. Those wrong codes, and wrong passwords during setup or turning off, are audited. Wrong codes while finishing setup still count towards a pause but are not audited or emailed.
+
+### Lost phone
+
+- **Recovery code available:** sign in with one, then turn two-step login off with a second code and set it up on the new phone.
+- **Not enough codes left:** set a temporary `ADMIN_BOOTSTRAP_TOKEN` of at least 32 characters, redeploy the API, and run the command below. It sets a new password, turns two-step login off and ends every session. Sign in, set it up again, then remove the token and redeploy.
+
+```powershell
+.\scripts\recover-admin.ps1 -ApiBase "https://approved-api.example.com" -Email "admin@example.com" -ResetMfa
+```
+
+Without `-ResetMfa`, the script changes the password and leaves two-step login on.
+
+### Lost or changed encryption key
+
+App codes stop working and code entry returns 503. Restore the old key if you have it. If not, set a new key, then use the lost-phone steps; recovery codes still work because they do not depend on this key. Do not rotate the key casually: every administrator must set up again.
+
+### Rollback
+
+- `ADMIN_MFA_REQUIRED=false` stops blocking administrators who have not set it up. Those who have are still asked for a code.
+- The previous API version ignores the new tables, so leave migration 39 in place. Administrators then sign in with a password only.
+- Do not roll back the website alone: the old one cannot ask for a code, so administrators with two-step login could not sign in.
+- Before returning to the new API after a rollback, be ready to run this straight afterwards. It ends sessions the old version opened without a code:
+
+  ```sql
+  UPDATE users SET auth_version = auth_version + 1 WHERE id IN (SELECT user_id FROM admin_mfa WHERE enabled_at IS NOT NULL);
+  ```
+
+- The old API pauses an account after 5 wrong passwords and shares the counter, so a few people may be paused for 15 minutes after a rollback.
+- Downgrading the migration deletes every two-step login setup.
+
+### Check on the host
+
+- **Redis:** address limits are shared between API instances only through Redis. Use a working Redis with `REDIS_REQUIRED=true`. The trade-off is that a Redis outage then blocks sign-in and other rate-limited actions with a 503. With `false`, each instance counts alone when Redis is down. The per-account count is in PostgreSQL either way.
+- **`X-Forwarded-For`:** the limiter trusts the first address in this header. The host must overwrite whatever the visitor sends, or the address limits can be avoided.
+- **Uptime:** the API cannot report its own outage. Point an outside monitor at `/health/ready` and alert on anything other than 200.
+
 ## Private KYC storage
 
 Use a private S3 bucket with public access blocked, object encryption enabled, versioning, access logging and a restricted application identity. Upload and download links expire after 10 and 5 minutes respectively. The API checks the object size, declared type and file signature before registering a document. Manual reviewers must accept every required, unexpired document before verification. Add bucket malware scanning and quarantine before expanding beyond the closed pilot.

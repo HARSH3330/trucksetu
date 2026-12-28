@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api import auth
+from app.api import admin_mfa, auth
 from app.core.config import settings
 from app.core.database import get_db
 from app.services.communications import ChannelProvider
@@ -44,9 +44,18 @@ router=APIRouter(prefix=PATH,tags=['browser sessions'],dependencies=[Depends(req
 @router.post('/login')
 async def login(payload:auth.LoginInput,request:Request,response:Response,db:AsyncSession=Depends(get_db)):
     result=await auth.login(payload,request,db)
+    if result.get('status')=='mfa_required':
+        # Password accepted, no session yet: no cookie until the second step passes.
+        response.headers['Cache-Control']='no-store'
+        return result
     # Commit credential/session creation before advertising a usable cookie.
     await db.commit()
     return cookie_result(result,response)
+
+
+@router.post('/mfa/verify')
+async def verify_second_step(payload:admin_mfa.VerifyInput,request:Request,response:Response,db:AsyncSession=Depends(get_db)):
+    return cookie_result(await admin_mfa.verify(payload,request,db),response)
 
 
 @router.post('/signup',status_code=201)

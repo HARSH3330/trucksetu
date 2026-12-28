@@ -10,6 +10,17 @@
 - Payment success only after verified provider evidence; no full card storage
 - Private object-storage architecture with signed URLs for sensitive documents
 - Immutable financial, quotation, booking, cancellation and audit snapshots
+- Optional two-step login for administrators: authenticator-app codes, plus 10 single-use recovery codes. App secrets are stored encrypted and recovery codes hashed. Once set up, every password sign-in needs a code; five wrong codes pause app codes for 15 minutes, while recovery codes keep working
+- `ADMIN_MFA_REQUIRED` (off by default) blocks admin tools for any administrator session that has not passed the second step
+- One reply for a wrong password, an unknown email and a paused account. Failed sign-ins are limited per account and per address. An administrator with two-step login is emailed instead of paused, so wrong passwords from strangers do not pause the account
+- Turning two-step login on or off, admin recovery and "sign out everywhere" end refresh sessions and access tokens
+- Optional Sentry alerts for API errors, limited to error type, code location, route template, method, request ID, database error code, environment and release. Exception text, request data and user details are not sent
+- Security emails to the affected administrator, when SMTP is configured, for two-step login changes, recovery-code use, five wrong codes, admin recovery and repeated failed sign-ins. They are sent after the reply, and failed sends are audited
+- Audit entries for wrong two-step codes at sign-in or when turning it off, and for wrong passwords when setting it up or turning it off
+
+These controls are in the code. Whether they are active depends on the release and settings; see `DEPLOYMENT.md`.
+
+Known limits: someone using several addresses can still pause an account that has no two-step login, and signup still reveals whether an email is registered.
 
 ## Required before public launch
 

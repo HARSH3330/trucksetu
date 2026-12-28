@@ -120,6 +120,10 @@ class Settings(BaseSettings):
     RATE_LIMIT_PER_MINUTE: int = 120
     MAX_REQUEST_BODY_BYTES: int = 2_000_000
     LOGIN_RATE_LIMIT: int = 10
+    # Wrong passwords on one account, from anywhere, within an hour before sign-in pauses for 15 minutes.
+    LOGIN_ACCOUNT_FAILURE_LIMIT: int = 50
+    # Failed sign-ins from one address in 15 minutes, across all accounts. Generous: mobile networks share addresses.
+    LOGIN_ADDRESS_FAILURE_LIMIT: int = 100
     SIGNUP_RATE_LIMIT: int = 5
     VERIFICATION_RATE_LIMIT: int = 10
     REFRESH_RATE_LIMIT: int = 30
@@ -180,6 +184,12 @@ class Settings(BaseSettings):
     # ── One-time admin bootstrap ──────────────────────────
     # Configure temporarily, create the first admin, then remove and redeploy.
     ADMIN_BOOTSTRAP_TOKEN: str = ""
+
+    # ── Administrator two-step login ──────────────────────
+    # Fernet key that encrypts authenticator secrets. Keep it separate from SECRET_KEY; losing it means setting up again.
+    MFA_ENCRYPTION_KEY: str = ""
+    # When true, administrators cannot use admin tools until they have set up two-step login.
+    ADMIN_MFA_REQUIRED: bool = False
 
     @model_validator(mode="before")
     @classmethod

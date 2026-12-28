@@ -13,6 +13,7 @@ from app.api import auth
 from app.core.database import get_db
 from app.core.security import get_password_hash
 from app.models import User, UserRole
+from app.services import login_guard
 
 
 @pytest.fixture
@@ -28,7 +29,8 @@ def login_boundary(monkeypatch):
     async def isolated_db():
         yield db
 
-    monkeypatch.setattr(auth, "enforce_rate_limit", AsyncMock())
+    for limiter in ("enforce_rate_limit", "refuse_after_failures", "record_failure"):
+        monkeypatch.setattr(auth, limiter, AsyncMock())
     previous = dict(main.app.dependency_overrides)
     main.app.dependency_overrides[get_db] = isolated_db
     try:
@@ -56,8 +58,9 @@ def test_incorrect_password_is_not_reported_as_database_failure(login_boundary):
     client, _, user = login_boundary
     response = sign_in(client, "WrongFictional123!")
     assert response.status_code == 401
-    assert response.json()["detail"] == "Invalid email or password"
+    assert response.json()["detail"] == login_guard.FAILED
     assert user.failed_login_attempts == 1
+    auth.record_failure.assert_awaited_once()
 
 
 @pytest.mark.parametrize("error_type,sqlstate,expected", [
