@@ -26,6 +26,7 @@ NOTICES = {
     'password_recovered_mfa_reset': 'Your administrator password was reset using the server recovery token, and two-step login was turned off.',
     'failed_sign_ins': 'There were many failed sign-in attempts on your administrator account within an hour.',
     'wrong_codes': 'Someone entered your administrator password correctly, then entered five wrong two-step login codes.',
+    'password_changed': 'Your administrator password was changed, and you were signed out everywhere.',
     'gave_admin_access': 'Administrator access was given to another account from your administrator account.',
     'removed_admin_access': 'Administrator access was removed from another account, using your administrator account.',
     'became_admin': 'Your TransivoX account was given administrator access. Sign in again with your email and password, not Google. '
@@ -35,6 +36,7 @@ NOTICES = {
 IF_NOT_YOU = 'If this was not you, change your password and check the audit log in the Control centre.'
 # These go to someone who did not take the action themselves.
 ENDINGS = dict.fromkeys(('became_admin', 'no_longer_admin'), 'If you did not expect this, contact the owner of the website.')
+ENDINGS['password_changed'] = 'If this was not you, someone else may have your password. Contact whoever runs the server to reset it.'
 _queued: contextvars.ContextVar[list[tuple[uuid.UUID, str, str]] | None] = contextvars.ContextVar('security_notices', default=None)
 
 

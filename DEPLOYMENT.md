@@ -93,6 +93,10 @@ If you ever change a role directly in SQL, raise that user's `auth_version` by 1
 
 At sign-in or when turning two-step login off, five wrong codes pause app codes for 15 minutes and email the administrator. Recovery codes still work during the pause. Those wrong codes, and wrong passwords during setup or turning off, are audited. Wrong codes while finishing setup still count towards a pause but are not audited or emailed.
 
+### Changing an administrator password
+
+A signed-in administrator opens **Account help > Change password**. It needs the current password, a new one of 14 to 72 characters with upper and lower case, a number and a special character, and a code while two-step login is on. It ends every session, keeps two-step login on, and is audited as `auth.password_changed` (`auth.password_change_refused` for a wrong current password). **Recover password** by email does not work for administrators.
+
 ### Lost phone
 
 - **Recovery code available:** sign in with one, then turn two-step login off with a second code and set it up on the new phone.

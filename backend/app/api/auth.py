@@ -83,6 +83,14 @@ class VerifyInput(BaseModel):
     code: str = Field(pattern=r"^\d{6}$")
 
 
+def strong_admin_password(value: str) -> str:
+    if not any(c.islower() for c in value) or not any(c.isupper() for c in value) or not any(c.isdigit() for c in value) or not any(not c.isalnum() for c in value):
+        raise ValueError("Admin password must include uppercase, lowercase, numeric, and special characters")
+    if len(value.encode()) > 72:  # bcrypt reads no further
+        raise ValueError("Admin password is too long. Use fewer symbols or accented letters")
+    return value
+
+
 class BootstrapAdminInput(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr
@@ -91,9 +99,7 @@ class BootstrapAdminInput(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_password_strength(cls, value: str) -> str:
-        if not any(c.islower() for c in value) or not any(c.isupper() for c in value) or not any(c.isdigit() for c in value) or not any(not c.isalnum() for c in value):
-            raise ValueError("Admin password must include uppercase, lowercase, numeric, and special characters")
-        return value
+        return strong_admin_password(value)
 
 
 class RecoverAdminInput(BaseModel):
@@ -105,9 +111,7 @@ class RecoverAdminInput(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_password_strength(cls, value: str) -> str:
-        if not any(c.islower() for c in value) or not any(c.isupper() for c in value) or not any(c.isdigit() for c in value) or not any(not c.isalnum() for c in value):
-            raise ValueError("Admin password must include uppercase, lowercase, numeric, and special characters")
-        return value
+        return strong_admin_password(value)
 
 
 def public_user(user: User) -> dict[str, object]:
