@@ -21,7 +21,7 @@ it('warns about no refund once contact details were seen, and sends that confirm
 })
 
 it('opens inside the requirement card instead of at the bottom of the page where it was missed',()=>{
-  const card=source.slice(source.indexOf('<article className="demand-card" key={item.id}>'),source.indexOf('</article>)}</section>}'))
+  const card=source.slice(source.indexOf('<article className="demand-card" key={item.id}'),source.indexOf('</article>)}{provider&&<MoreLoads'))
   expect(card).toContain('<CancelRequirementPanel')
   expect(source).not.toContain('aria-label="Confirm requirement cancellation"')
 })

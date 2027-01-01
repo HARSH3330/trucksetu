@@ -26,6 +26,17 @@ async def test_unverified_truck_owner_can_browse_open_requirements(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pages_of_open_requirements_have_a_settled_order(monkeypatch):
+    """Loads sharing a pickup date need a tie-breaker, or paging can repeat some and skip others."""
+    user = unverified(monkeypatch)
+    db = SimpleNamespace(scalars=AsyncMock(return_value=[]), scalar=AsyncMock(return_value=None))
+    await demands.discover_demands("", "", "", 3, db, user)
+    query = db.scalars.await_args.args[0]
+    assert [clause.key for clause in query._order_by_clauses] == ["pickup_date", "id"]
+    assert (query._offset, query._limit) == (60, 30)
+
+
+@pytest.mark.asyncio
 async def test_unverified_truck_owner_sees_only_the_public_view_of_a_requirement(monkeypatch):
     user = unverified(monkeypatch)
     item = SimpleNamespace(id=uuid.uuid4(), customer_id=uuid.uuid4())

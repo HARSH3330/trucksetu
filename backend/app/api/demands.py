@@ -216,7 +216,8 @@ async def discover_demands(pickup: str = Query('', max_length=100), destination:
     if goods:
         from app.models import CargoItem
         query = query.join(CargoItem).where(CargoItem.category.ilike('%'+goods+'%'))
-    items = list(await db.scalars(query.order_by(TransportRequest.pickup_date).offset((page-1)*30).limit(30)))
+    # The id settles loads that share a pickup date; without it, pages can repeat some and skip others.
+    items = list(await db.scalars(query.order_by(TransportRequest.pickup_date, TransportRequest.id).offset((page-1)*30).limit(30)))
     await fill_route_distances(items, datetime.now(UTC))
     exact = await sees_exact_location(db, user)
     return [demand_view(item, exact_location=exact) for item in items]

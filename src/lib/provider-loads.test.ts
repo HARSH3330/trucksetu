@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {contactGateMessage,driverChoice,loadProviderWorkspace,truckGateMessage} from './provider-loads'
+import {addLoads,contactGateMessage,driverChoice,loadOpenLoads,loadProviderWorkspace,truckGateMessage} from './provider-loads'
 
 const demand={id:'d1'}
 function fake(responses:Record<string,unknown|Error>){
@@ -60,5 +60,39 @@ describe('fleet-owner readiness',()=>{
     expect(driverChoice({...ready,contact_ready:false})).toEqual({eligible:false,reason:'needs a verified email or phone'})
     expect(driverChoice({...ready,kyc_status:'under_review'})).toEqual({eligible:false,reason:'verification not approved'})
     expect(driverChoice({...ready,active:false})).toEqual({eligible:false,reason:'inactive'})
+  })
+})
+
+describe('paging through open loads',()=>{
+  const page=(from:number,count:number)=>Array.from({length:count},(_,i)=>({id:'d'+(from+i)}))
+  const ids=(items:{id:string}[])=>items.map(item=>item.id)
+  it('asks for one page first and says when another may follow',async()=>{
+    const {fetch,calls}=fake({'/demands?goods=x':page(1,30)})
+    const result=await loadOpenLoads(fetch,new URLSearchParams({goods:'x'}))
+    expect(result.demands).toHaveLength(30);expect(result.more).toBe(true)
+    expect(calls).toEqual(['/demands?goods=x'])
+  })
+  it('has nothing more after a short or empty page',async()=>{
+    expect((await loadOpenLoads(fake({'/demands?':page(1,29)}).fetch,new URLSearchParams())).more).toBe(false)
+    expect(await loadOpenLoads(fake({'/demands?':[]}).fetch,new URLSearchParams())).toEqual({demands:[],more:false})
+  })
+  it('reloads every page already opened, so a refresh does not hide loads again',async()=>{
+    const {fetch,calls}=fake({'/demands?goods=x':page(1,30),'/demands?goods=x&page=2':page(31,30),'/demands?goods=x&page=3':page(61,5)})
+    const result=await loadOpenLoads(fetch,new URLSearchParams({goods:'x'}),3)
+    expect(ids(result.demands)).toEqual(ids(page(1,65)));expect(result.more).toBe(false)
+    expect(calls).toHaveLength(3)
+  })
+  it('stops early when the list became shorter',async()=>{
+    const {fetch,calls}=fake({'/demands?':page(1,12)})
+    expect((await loadOpenLoads(fetch,new URLSearchParams(),3)).demands).toHaveLength(12)
+    expect(calls).toHaveLength(1)
+  })
+  it('never lists a load twice when the list moved between pages',()=>{
+    expect(ids(addLoads(page(1,3) as never,page(3,3) as never))).toEqual(['d1','d2','d3','d4','d5'])
+  })
+  it('passes the opened pages and the "more" answer through the workspace',async()=>{
+    const {fetch}=fake({'/demands?':page(1,30),'/demands?page=2':page(31,30),'/providers/me':new Error('no profile')})
+    const result=await loadProviderWorkspace(fetch,new URLSearchParams(),2)
+    expect(result.demands).toHaveLength(60);expect(result.more).toBe(true)
   })
 })

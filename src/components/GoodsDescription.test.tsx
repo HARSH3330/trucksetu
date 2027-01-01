@@ -33,7 +33,7 @@ describe('the customer description a truck owner reads before bidding',()=>{
     expect(composer).not.toMatch(/special instructions are not shown/)
   })
   it('appears on the load card and again in the bid form',()=>{
-    const card=source.slice(source.indexOf('<article className="demand-card" key={item.id}>'),source.indexOf('</article>)}</section>}'))
+    const card=source.slice(source.indexOf('<article className="demand-card" key={item.id}'),source.indexOf('</article>)}{provider&&<MoreLoads'))
     expect(card).toContain('<GoodsDescription cargo={item.cargo}')
     expect(source.slice(source.indexOf('function BidComposer'))).toContain('<GoodsDescription cargo={item.cargo}')
   })
