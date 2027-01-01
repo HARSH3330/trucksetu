@@ -20,6 +20,11 @@ export default function PublishReadiness({user,kycStatus,onVerify,onAccountHelp}
   </section>
 }
 
+/** Signed-out visitors learn about the account and PAN check before they start, not at the end. */
+export function GuestPostingNote(){
+  return <p className="demand-note">Fill this in first. You need an account and a one-time PAN check before truck owners can see it. Until you sign in, TransivoX does not save your entries; they are kept in this browser tab. Address searches are shared with Google.</p>
+}
+
 /** Repeats the gate next to the Publish button, where the customer actually tries to post. */
 export function PublishBlockedNotice({user,kycStatus,onVerify,onAccountHelp}:{user:CurrentUser;kycStatus:string|null|undefined;onVerify?:()=>void;onAccountHelp?:()=>void}){
   const readiness=publishReadiness(user,kycStatus)

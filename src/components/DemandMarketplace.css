@@ -77,3 +77,6 @@
 .free-connections h2{font-size:1.05rem;margin:0 0 4px}
 .invite-link{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .invite-link code{overflow-wrap:anywhere;font-size:13px}
+/* Posting form: size row and the signed-out Clear form control. */
+.demand-form>.demand-note{margin-bottom:16px}.demand-form h2{scroll-margin-top:96px}.demand-sizes{grid-template-columns:repeat(4,minmax(0,1fr))}.demand-clear{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:20px}
+@media(max-width:720px){.demand-sizes{grid-template-columns:1fr 1fr}}

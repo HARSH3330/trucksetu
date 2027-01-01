@@ -195,6 +195,8 @@ body{line-height:1.5}
 :root .readiness-list li span{display:inline-flex;justify-content:center;width:20px;color:#b9861b;font-weight:700}
 :root .readiness-list li.done span{color:#1f8a5b}
 :root .readiness-list li.done{color:#4b5d58}
+/* These lines have no icon, so the text must not sit in the icon's 20px column. */
+:root .publish-blocked .readiness-list li{display:block}
 :root .readiness-list li span svg{width:16px;height:16px}
 :root .verification-box.tone-bad{border-color:#f2b8b2;background:#fff6f5}
 :root .verification-icon{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;background:#e8f4ef;color:var(--green)}
