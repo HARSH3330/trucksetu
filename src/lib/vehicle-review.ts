@@ -14,3 +14,10 @@ export function approvalBlocker(vehicle:Reviewable,now:Date=new Date()):string|n
   if(!waiting.length)parts.unshift('The truck owner must upload these documents before approval.')
   return parts.join(' ')
 }
+
+/** The reason to record for a decision on one truck paper, or null when the admin still has to write one. */
+export function documentDecisionReason(decision:'accepted'|'rejected'|'removed',typed:string):string|null{
+  const reason=typed.trim()
+  if(reason.length>=10)return reason
+  return decision==='accepted'?'Accepted after manual review by an administrator.':null
+}
